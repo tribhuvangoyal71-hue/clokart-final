@@ -24,19 +24,24 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Inventory
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -85,17 +90,22 @@ import com.example.model.ClokartCatalog
 import com.example.model.FOUNDER_EMAIL
 import com.example.model.FOUNDER_NAME
 import com.example.model.Order
+import com.example.model.OrderReturnType
 import com.example.model.OrderStatus
 import com.example.model.Product
+import com.example.model.StorePaymentSettings
 import com.example.ui.components.ProductVisualArtwork
 import com.example.ui.components.encodeUriToCompressedBase64
 import com.example.ui.components.formatInr
+import com.example.ui.theme.IndigoBright
+import com.example.ui.theme.IndigoPrimary
 import com.example.ui.theme.MintContainer
 import com.example.ui.theme.MintSuccess
 import com.example.ui.viewmodel.UiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Calendar
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,6 +117,7 @@ fun CeoAdminScreen(
     adminSecurityConfig: AdminSecurityConfig?,
     adminProductsState: UiState<List<Product>>,
     adminOrdersState: UiState<List<Order>>,
+    merchantUpiSettings: StorePaymentSettings? = null,
     isBusy: Boolean,
     onBack: () -> Unit,
     onLoadConfig: () -> Unit,
@@ -116,7 +127,11 @@ fun CeoAdminScreen(
     onSaveProduct: (Product, () -> Unit) -> Unit,
     onDeleteProduct: (Product) -> Unit,
     onSeedCatalog: () -> Unit,
-    onUpdateOrderStatus: (Order, OrderStatus, String) -> Unit
+    onUpdateOrderStatus: (Order, OrderStatus, String) -> Unit,
+    onSaveMerchantUpi: (String, String, String) -> Unit = { _, _, _ -> },
+    onConfirmUpiPayment: (Order) -> Unit = {},
+    onHandleReturn: (Order, String) -> Unit = { _, _ -> },
+    onRestockCancelledOrder: (Order) -> Unit = {}
 ) {
     LaunchedEffect(Unit) {
         onLoadConfig()
@@ -133,7 +148,7 @@ fun CeoAdminScreen(
                     Column {
                         Text("CEO Command Center", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "Clokart • Founder $FOUNDER_NAME",
+                            text = "Trivokart • Founder $FOUNDER_NAME",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -193,20 +208,30 @@ fun CeoAdminScreen(
                             Tab(
                                 selected = selectedTab == 0,
                                 onClick = { selectedTab = 0 },
-                                text = { Text("Inventory") },
-                                icon = { Icon(Icons.Rounded.Inventory, contentDescription = null) }
+                                text = { Text("Stock", maxLines = 1) },
+                                icon = { Icon(Icons.Rounded.Inventory, contentDescription = null) },
+                                modifier = Modifier.testTag("ceo_tab_stock")
                             )
                             Tab(
                                 selected = selectedTab == 1,
                                 onClick = { selectedTab = 1 },
-                                text = { Text("Orders") },
-                                icon = { Icon(Icons.Rounded.ReceiptLong, contentDescription = null) }
+                                text = { Text("Orders", maxLines = 1) },
+                                icon = { Icon(Icons.Rounded.ReceiptLong, contentDescription = null) },
+                                modifier = Modifier.testTag("ceo_tab_orders")
                             )
                             Tab(
                                 selected = selectedTab == 2,
                                 onClick = { selectedTab = 2 },
-                                text = { Text("Security") },
-                                icon = { Icon(Icons.Rounded.Security, contentDescription = null) }
+                                text = { Text("Income", maxLines = 1) },
+                                icon = { Icon(Icons.Rounded.TrendingUp, contentDescription = null) },
+                                modifier = Modifier.testTag("ceo_tab_income")
+                            )
+                            Tab(
+                                selected = selectedTab == 3,
+                                onClick = { selectedTab = 3 },
+                                text = { Text("Vault", maxLines = 1) },
+                                icon = { Icon(Icons.Rounded.Security, contentDescription = null) },
+                                modifier = Modifier.testTag("ceo_tab_vault")
                             )
                         }
 
@@ -228,12 +253,21 @@ fun CeoAdminScreen(
                             1 -> CeoOrdersTab(
                                 ordersState = adminOrdersState,
                                 isBusy = isBusy,
-                                onUpdateOrderStatus = onUpdateOrderStatus
+                                onUpdateOrderStatus = onUpdateOrderStatus,
+                                onConfirmUpiPayment = onConfirmUpiPayment,
+                                onHandleReturn = onHandleReturn,
+                                onRestockCancelledOrder = onRestockCancelledOrder
                             )
-                            2 -> CeoSecurityTab(
+                            2 -> CeoIncomeTab(
+                                ordersState = adminOrdersState,
+                                productsState = adminProductsState
+                            )
+                            3 -> CeoSecurityTab(
                                 productsState = adminProductsState,
                                 ordersState = adminOrdersState,
+                                merchantUpiSettings = merchantUpiSettings,
                                 isBusy = isBusy,
+                                onSaveMerchantUpi = onSaveMerchantUpi,
                                 onUpdatePassword = onSetupPassword,
                                 onLockVault = onLockVault
                             )
@@ -284,7 +318,7 @@ private fun CeoAccessDeniedCard(currentUserEmail: String) {
                     style = MaterialTheme.typography.titleLarge
                 )
                 Text(
-                    text = "The Clokart CEO Command Center is strictly locked to Founder $FOUNDER_NAME ($FOUNDER_EMAIL). You are currently signed in as $currentUserEmail.",
+                    text = "The Trivokart CEO Command Center is strictly locked to Founder $FOUNDER_NAME ($FOUNDER_EMAIL). You are currently signed in as $currentUserEmail.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -354,9 +388,9 @@ private fun CeoSecurityGateScreen(
 
                 Text(
                     text = if (isFirstSetup) {
-                        "Set your private CEO Security Email & Master Password. Only you know this password to add/remove products, change prices, and manage Clokart orders."
+                        "Set your private CEO Security Email & Master Password. Only you know this password to add/remove products, change prices, and manage Trivokart orders."
                     } else {
-                        "Enter your private CEO Security Email and Master Password to unlock full Clokart store controls."
+                        "Enter your private CEO Security Email and Master Password to unlock full Trivokart store controls."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -566,7 +600,10 @@ private fun CeoInventoryTab(
 private fun CeoOrdersTab(
     ordersState: UiState<List<Order>>,
     isBusy: Boolean,
-    onUpdateOrderStatus: (Order, OrderStatus, String) -> Unit
+    onUpdateOrderStatus: (Order, OrderStatus, String) -> Unit,
+    onConfirmUpiPayment: (Order) -> Unit,
+    onHandleReturn: (Order, String) -> Unit,
+    onRestockCancelledOrder: (Order) -> Unit
 ) {
     when (ordersState) {
         is UiState.Loading -> {
@@ -625,12 +662,93 @@ private fun CeoOrdersTab(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "Current Status: ${status.label} • Payment: ${order.paymentMethod} (${order.paymentStatus})",
+                                text = "Status: ${status.label} • Payment: ${order.paymentMethod} (${order.paymentStatus})",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (status == OrderStatus.DELIVERED) MintSuccess else MaterialTheme.colorScheme.primary
+                                color = if (status == OrderStatus.DELIVERED || order.paymentStatus == "PAID") {
+                                    MintSuccess
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                }
                             )
 
-                            if (status != OrderStatus.CANCELLED) {
+                            if (order.upiTxnRef.isNotBlank()) {
+                                Text(
+                                    text = "Submitted UPI UTR: ${order.upiTxnRef}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            if (order.paymentStatus == "UPI_VERIFY_PENDING") {
+                                Button(
+                                    onClick = { onConfirmUpiPayment(order) },
+                                    enabled = !isBusy,
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = MintSuccess),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Confirm UPI Paid")
+                                }
+                            }
+
+                            if (order.returnType.isNotBlank() || status.isReturnLifecycle()) {
+                                val typeLabel = OrderReturnType.fromRaw(order.returnType)?.label ?: "Return / Replacement"
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "$typeLabel • ${status.label}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        if (order.returnReason.isNotBlank()) {
+                                            Text(
+                                                text = "Reason: ${order.returnReason}",
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                        if (status == OrderStatus.RETURN_REQUESTED || status == OrderStatus.REPLACEMENT_REQUESTED) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Button(
+                                                    onClick = { onHandleReturn(order, "APPROVE") },
+                                                    enabled = !isBusy,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Text("Approve Pickup", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { onHandleReturn(order, "REJECT") },
+                                                    enabled = !isBusy,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Text("Decline", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        } else if (status == OrderStatus.RETURN_APPROVED) {
+                                            Button(
+                                                onClick = { onHandleReturn(order, "COMPLETE_RESTOCK") },
+                                                enabled = !isBusy,
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = MintSuccess),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text("Complete & Restock Items")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (status in setOf(OrderStatus.PLACED, OrderStatus.PACKING, OrderStatus.SHIPPED, OrderStatus.DELIVERED)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     listOf(
                                         OrderStatus.PACKING to "Mark Packing",
@@ -641,10 +759,10 @@ private fun CeoOrdersTab(
                                         OutlinedButton(
                                             onClick = {
                                                 val note = when (targetStatus) {
-                                                    OrderStatus.PACKING -> "Packed & quality checked by Clokart team"
-                                                    OrderStatus.SHIPPED -> "Shipped via Clokart Express Courier"
+                                                    OrderStatus.PACKING -> "Packed & quality checked by Trivokart team"
+                                                    OrderStatus.SHIPPED -> "Shipped via Trivokart Express Courier"
                                                     OrderStatus.DELIVERED -> "Delivered successfully to customer"
-                                                    else -> "Updated by Clokart CEO"
+                                                    else -> "Updated by Trivokart CEO"
                                                 }
                                                 onUpdateOrderStatus(order, targetStatus, note)
                                             },
@@ -657,6 +775,402 @@ private fun CeoOrdersTab(
                                         }
                                     }
                                 }
+                            } else if (status == OrderStatus.CANCELLED && !order.trackingNote.contains("restocked", ignoreCase = true)) {
+                                OutlinedButton(
+                                    onClick = { onRestockCancelledOrder(order) },
+                                    enabled = !isBusy,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Restock Cancelled Items")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CeoIncomeTab(
+    ordersState: UiState<List<Order>>,
+    productsState: UiState<List<Product>>
+) {
+    when (ordersState) {
+        is UiState.Loading -> {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+        }
+        is UiState.Error -> {
+            Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Text(text = ordersState.message, color = MaterialTheme.colorScheme.error)
+            }
+        }
+        is UiState.Success -> {
+            val allOrders = ordersState.data
+            val products = (productsState as? UiState.Success)?.data ?: emptyList()
+
+            val activeOrders = remember(allOrders) {
+                allOrders.filter {
+                    it.status != OrderStatus.CANCELLED.name &&
+                        it.status != OrderStatus.RETURN_COMPLETED.name &&
+                        it.paymentStatus != "REFUNDED"
+                }
+            }
+            val totalSalesInr = remember(activeOrders) { activeOrders.sumOf { it.totalInr } }
+            val receivedIncomeInr = remember(activeOrders) {
+                activeOrders
+                    .filter { it.paymentStatus == "PAID" }
+                    .sumOf { it.totalInr }
+            }
+            val pendingCodInr = remember(activeOrders) {
+                activeOrders
+                    .filter { it.paymentStatus != "PAID" }
+                    .sumOf { it.totalInr }
+            }
+            val totalDiscountsGiven = remember(activeOrders) { activeOrders.sumOf { it.discountInr } }
+            val unitsSold = remember(activeOrders) {
+                activeOrders.sumOf { order -> order.items.sumOf { it.quantity } }
+            }
+
+            val todaySalesInr = remember(activeOrders) {
+                val now = Calendar.getInstance()
+                val y = now.get(Calendar.YEAR)
+                val d = now.get(Calendar.DAY_OF_YEAR)
+                activeOrders.filter { order ->
+                    val ts = order.createdAt?.toDate() ?: return@filter false
+                    val c = Calendar.getInstance().apply { time = ts }
+                    c.get(Calendar.YEAR) == y && c.get(Calendar.DAY_OF_YEAR) == d
+                }.sumOf { it.totalInr }
+            }
+
+            val monthSalesInr = remember(activeOrders) {
+                val now = Calendar.getInstance()
+                val y = now.get(Calendar.YEAR)
+                val m = now.get(Calendar.MONTH)
+                activeOrders.filter { order ->
+                    val ts = order.createdAt?.toDate() ?: return@filter false
+                    val c = Calendar.getInstance().apply { time = ts }
+                    c.get(Calendar.YEAR) == y && c.get(Calendar.MONTH) == m
+                }.sumOf { it.totalInr }
+            }
+
+            val topProducts = remember(activeOrders) {
+                activeOrders
+                    .flatMap { it.items }
+                    .groupBy { it.productName }
+                    .map { (name, lines) ->
+                        Triple(
+                            name,
+                            lines.sumOf { it.quantity },
+                            lines.sumOf { it.priceInr * it.quantity }
+                        )
+                    }
+                    .sortedByDescending { it.third }
+                    .take(5)
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // Founder-Only Privacy Guarantee Card
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MintContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VerifiedUser,
+                                contentDescription = null,
+                                tint = MintSuccess
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Founder-Only Private Earnings",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MintSuccess
+                                )
+                                Text(
+                                    text = "Locked to $FOUNDER_EMAIL + CEO Password. Customers cannot view store sales or income.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Hero Total Sales & Received Income Card
+                item {
+                    Card(
+                        shape = RoundedCornerShape(24.dp),
+                        colors = CardDefaults.cardColors(containerColor = IndigoPrimary)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "TOTAL TRIVOKART SALES",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f),
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = "${activeOrders.size} Active Orders",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondary,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = formatInr(totalSalesInr),
+                                style = MaterialTheme.typography.headlineLarge,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.testTag("ceo_total_sales_value")
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.14f),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Text(
+                                            text = "Received Income",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.82f)
+                                        )
+                                        Text(
+                                            text = formatInr(receivedIncomeInr),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.14f),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Text(
+                                            text = "Pending COD / UPI",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.82f)
+                                        )
+                                        Text(
+                                            text = formatInr(pendingCodInr),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Today, This Month, Units Sold, Discounts Row
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            StatCard("Today's Sales", formatInr(todaySalesInr), Modifier.weight(1f))
+                            StatCard("This Month", formatInr(monthSalesInr), Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            StatCard("Units Sold", unitsSold.toString(), Modifier.weight(1f))
+                            StatCard("Live Products", products.count { it.active }.toString(), Modifier.weight(1f))
+                            StatCard("Discounts", formatInr(totalDiscountsGiven), Modifier.weight(1f))
+                        }
+                    }
+                }
+
+                // Order Status Breakdown
+                item {
+                    Card(
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("Order Pipeline", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            OrderStatus.entries.forEach { st ->
+                                val matching = allOrders.filter { it.status == st.name }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "${st.label} (${matching.size})",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = formatInr(matching.sumOf { it.totalInr }),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Top Selling Products
+                if (topProducts.isNotEmpty()) {
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text("Top Selling Products", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                topProducts.forEachIndexed { idx, (name, qty, rev) ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${idx + 1}. $name",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Text(
+                                                text = "$qty units sold",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Text(
+                                            text = formatInr(rev),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MintSuccess,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Recent Sales Ledger
+                if (activeOrders.isEmpty()) {
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AccountBalanceWallet,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                                Text("No Sales Recorded Yet", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = "As soon as customers place orders, every rupee of your sales & collected income will show here privately.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    item {
+                        Text(
+                            text = "Recent Sales Ledger",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    items(activeOrders.take(15), key = { "ledger_${it.id}" }) { order ->
+                        val isSettled = order.paymentStatus == "PAID"
+                        val pendingLabel = when (order.paymentStatus) {
+                            "UPI_VERIFY_PENDING" -> "UPI Verify Pending"
+                            else -> "Pending COD (${OrderStatus.fromRaw(order.status).label})"
+                        }
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSettled) Icons.Rounded.CheckCircle else Icons.Rounded.Payments,
+                                        contentDescription = null,
+                                        tint = if (isSettled) MintSuccess else MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            text = "#${order.id.takeLast(6).uppercase()} • ${order.customerName}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = if (isSettled) "Received (${order.paymentMethod})" else pendingLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isSettled) MintSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "+ ${formatInr(order.totalInr)}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = if (isSettled) MintSuccess else MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
@@ -670,13 +1184,26 @@ private fun CeoOrdersTab(
 private fun CeoSecurityTab(
     productsState: UiState<List<Product>>,
     ordersState: UiState<List<Order>>,
+    merchantUpiSettings: StorePaymentSettings?,
     isBusy: Boolean,
+    onSaveMerchantUpi: (String, String, String) -> Unit,
     onUpdatePassword: (String, String, String) -> Unit,
     onLockVault: () -> Unit
 ) {
     val products = (productsState as? UiState.Success)?.data ?: emptyList()
     val orders = (ordersState as? UiState.Success)?.data ?: emptyList()
-    val totalRevenue = orders.filter { it.status != OrderStatus.CANCELLED.name }.sumOf { it.totalInr }
+    val totalRevenue = orders
+        .filter { it.status != OrderStatus.CANCELLED.name && it.status != OrderStatus.RETURN_COMPLETED.name && it.paymentStatus != "REFUNDED" }
+        .sumOf { it.totalInr }
+
+    var upiId by remember(merchantUpiSettings?.upiId) { mutableStateOf(merchantUpiSettings?.upiId ?: "") }
+    var payeeName by remember(merchantUpiSettings?.payeeName) {
+        mutableStateOf(merchantUpiSettings?.payeeName?.ifBlank { "$FOUNDER_NAME - Trivokart" } ?: "$FOUNDER_NAME - Trivokart")
+    }
+    var merchantNote by remember(merchantUpiSettings?.merchantNote) {
+        mutableStateOf(merchantUpiSettings?.merchantNote?.ifBlank { "Pay safely to Trivokart official UPI" } ?: "Pay safely to Trivokart official UPI")
+    }
+    val upiValid = StorePaymentSettings.upiIdRegex.matches(upiId.trim())
 
     var newEmail by remember { mutableStateOf(FOUNDER_EMAIL) }
     var newPassword by remember { mutableStateOf("") }
@@ -693,6 +1220,70 @@ private fun CeoSecurityTab(
             StatCard("Products", products.size.toString(), Modifier.weight(1f))
             StatCard("Orders", orders.size.toString(), Modifier.weight(1f))
             StatCard("Sales", formatInr(totalRevenue), Modifier.weight(1f))
+        }
+
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Asli UPI Merchant Setup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    if (merchantUpiSettings?.hasValidUpi() == true) {
+                        Surface(color = MintContainer, shape = RoundedCornerShape(8.dp)) {
+                            Text(
+                                text = "Active",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MintSuccess,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "Set your official Merchant UPI ID (GPay/PhonePe/Paytm/BHIM) so customers pay directly into your account on checkout.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = upiId,
+                    onValueChange = { upiId = it },
+                    label = { Text("Official UPI ID (e.g. name@okaxis)") },
+                    singleLine = true,
+                    isError = upiId.isNotBlank() && !upiValid,
+                    modifier = Modifier.fillMaxWidth().testTag("ceo_upi_id_input")
+                )
+                OutlinedTextField(
+                    value = payeeName,
+                    onValueChange = { payeeName = it },
+                    label = { Text("Merchant Payee Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = merchantNote,
+                    onValueChange = { merchantNote = it },
+                    label = { Text("Checkout Payment Note") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = { onSaveMerchantUpi(upiId, payeeName, merchantNote) },
+                    enabled = !isBusy && upiValid && payeeName.isNotBlank(),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("ceo_save_upi_button")
+                ) {
+                    Text("Save Official UPI ID")
+                }
+            }
         }
 
         Card(

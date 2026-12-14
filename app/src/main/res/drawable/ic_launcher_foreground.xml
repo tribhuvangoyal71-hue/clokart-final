@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/clokart_icon_art_1797194964114"
+        android:drawable="@drawable/trivokart_icon_art_1797246976707"
         android:gravity="center" />
 </layer-list>

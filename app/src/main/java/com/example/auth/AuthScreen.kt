@@ -123,7 +123,7 @@ fun AuthScreen(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.ShoppingBag,
-                                contentDescription = "Clokart Logo",
+                                contentDescription = "Trivokart Logo",
                                 tint = Color.White,
                                 modifier = Modifier.size(44.dp)
                             )
@@ -131,7 +131,7 @@ fun AuthScreen(
                     }
                     Spacer(Modifier.height(14.dp))
                     Text(
-                        text = "CLOKART",
+                        text = "TRIVOKART",
                         style = MaterialTheme.typography.displaySmall,
                         color = Color.White,
                         fontWeight = FontWeight.Bold
@@ -158,7 +158,7 @@ fun AuthScreen(
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.img_hero_banner_1797194964520),
-                        contentDescription = "Clokart featured marketplace showcase",
+                        contentDescription = "Trivokart featured marketplace showcase",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxWidth()

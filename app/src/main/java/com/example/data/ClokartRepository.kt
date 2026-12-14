@@ -7,8 +7,10 @@ import com.example.model.CartItem
 import com.example.model.ClokartCatalog
 import com.example.model.FOUNDER_EMAIL
 import com.example.model.Order
+import com.example.model.OrderReturnType
 import com.example.model.OrderStatus
 import com.example.model.Product
+import com.example.model.StorePaymentSettings
 import com.example.model.UserProfile
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
@@ -379,6 +381,49 @@ class ClokartRepository(
         }
     }
 
+    fun observeWishlistIds(userId: String): Flow<Set<String>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Signed-in user mismatch" }
+        val path = "users/$userId/wishlist"
+        emitAll(
+            db.collection("users").document(userId).collection("wishlist")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.map { it.id }.toSet()
+                }
+                .catch { error ->
+                    logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun toggleWishlist(userId: String, productId: String, currentlySaved: Boolean): Result<Boolean> {
+        val path = "users/$userId/wishlist/$productId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Cross-user wishlist write refused" }
+            val docRef = db.collection("users").document(uid).collection("wishlist").document(productId)
+            if (currentlySaved) {
+                docRef.delete().await()
+                Result.success(false)
+            } else {
+                docRef.set(
+                    mapOf(
+                        "productId" to productId,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                Result.success(true)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (currentlySaved) OperationType.DELETE else OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
     fun observeCustomerOrders(userId: String): Flow<List<Order>> = flow {
         val uid = requireUserId()
         check(uid == userId) { "Cross-user query refused" }
@@ -429,30 +474,84 @@ class ClokartRepository(
             require(order.shippingAddress.trim().length in 5..400) { "Complete delivery address is required." }
 
             val orderRef = db.collection("orders").document()
-            val batch = db.batch()
-            val payload = mapOf(
-                "userId" to uid,
-                "customerName" to order.customerName.trim().take(100),
-                "customerPhone" to order.customerPhone.trim().take(20),
-                "shippingAddress" to order.shippingAddress.trim().take(400),
-                "paymentMethod" to order.paymentMethod,
-                "paymentStatus" to order.paymentStatus,
-                "paymentRef" to order.paymentRef.take(80),
-                "subtotalInr" to order.subtotalInr,
-                "deliveryFeeInr" to order.deliveryFeeInr,
-                "totalInr" to order.totalInr,
-                "status" to OrderStatus.PLACED.name,
-                "trackingNote" to order.trackingNote.ifBlank { "Order confirmed by Clokart" }.take(250),
-                "items" to order.items.map { it.toMap() },
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            batch.set(orderRef, payload)
-            cartItemIds.forEach { cartId ->
-                val cartDoc = db.collection("users").document(uid).collection("cart").document(cartId)
-                batch.delete(cartDoc)
-            }
-            batch.commit().await()
+            val qtyByProductId = order.items
+                .filter { it.productId.isNotBlank() && it.quantity > 0L }
+                .groupBy { it.productId }
+                .mapValues { (_, items) -> items.sumOf { it.quantity } }
+
+            db.runTransaction { transaction ->
+                // 1. Read every product doc before any writes (Firestore transaction invariant)
+                val productSnapshots = qtyByProductId.keys.associateWith { prodId ->
+                    val prodRef = db.collection("products").document(prodId)
+                    prodRef to transaction.get(prodRef)
+                }
+
+                // 2. Validate active status & available stock for each item
+                val stockUpdates = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, Long>>()
+                qtyByProductId.forEach { (prodId, requestedQty) ->
+                    val (prodRef, snap) = productSnapshots.getValue(prodId)
+                    if (!snap.exists()) {
+                        throw IllegalStateException("A product in your cart is no longer available.")
+                    }
+                    val isActive = snap.getBoolean("active") ?: false
+                    if (!isActive) {
+                        val name = snap.getString("name") ?: "Item"
+                        throw IllegalStateException("$name is currently unavailable.")
+                    }
+                    val currentStock = snap.getLong("stockCount") ?: 0L
+                    if (currentStock < requestedQty) {
+                        val name = snap.getString("name") ?: "Item"
+                        throw IllegalStateException(
+                            if (currentStock <= 0L) "$name is out of stock!"
+                            else "Only $currentStock left for $name (you requested $requestedQty)."
+                        )
+                    }
+                    stockUpdates.add(prodRef to (currentStock - requestedQty))
+                }
+
+                // 3. Decrement stock atomically
+                stockUpdates.forEach { (prodRef, newStock) ->
+                    transaction.update(
+                        prodRef,
+                        mapOf(
+                            "stockCount" to newStock,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
+                // 4. Create the order document
+                val payload = mutableMapOf<String, Any>(
+                    "userId" to uid,
+                    "customerName" to order.customerName.trim().take(100),
+                    "customerPhone" to order.customerPhone.trim().take(20),
+                    "shippingAddress" to order.shippingAddress.trim().take(400),
+                    "paymentMethod" to order.paymentMethod,
+                    "paymentStatus" to order.paymentStatus,
+                    "paymentRef" to order.paymentRef.take(80),
+                    "subtotalInr" to order.subtotalInr,
+                    "deliveryFeeInr" to order.deliveryFeeInr,
+                    "discountInr" to order.discountInr,
+                    "couponCode" to order.couponCode.take(30),
+                    "totalInr" to order.totalInr,
+                    "status" to OrderStatus.PLACED.name,
+                    "trackingNote" to order.trackingNote.ifBlank { "Order confirmed by Trivokart" }.take(250),
+                    "items" to order.items.map { it.toMap() },
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (order.upiTxnRef.isNotBlank()) {
+                    payload["upiTxnRef"] = order.upiTxnRef.trim().take(80)
+                }
+                transaction.set(orderRef, payload)
+
+                // 5. Clear checked-out cart items atomically
+                cartItemIds.distinct().forEach { cartId ->
+                    val cartDoc = db.collection("users").document(uid).collection("cart").document(cartId)
+                    transaction.delete(cartDoc)
+                }
+            }.await()
+
             Result.success(orderRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -505,6 +604,205 @@ class ClokartRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun requestOrderReturnOrReplacement(
+        orderId: String,
+        returnType: OrderReturnType,
+        reason: String
+    ): Result<Unit> {
+        val path = "orders/$orderId"
+        return try {
+            requireUserId()
+            val cleanReason = reason.trim()
+            require(cleanReason.length in 3..300) {
+                "Please enter a clear reason (at least 3 characters)."
+            }
+            val targetStatus = if (returnType == OrderReturnType.REPLACEMENT) {
+                OrderStatus.REPLACEMENT_REQUESTED
+            } else {
+                OrderStatus.RETURN_REQUESTED
+            }
+            val note = "${returnType.label} requested: ${cleanReason.take(180)}"
+            db.collection("orders").document(orderId).update(
+                mapOf(
+                    "status" to targetStatus.name,
+                    "returnType" to returnType.name,
+                    "returnReason" to cleanReason.take(300),
+                    "trackingNote" to note.take(250),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun completeReturnAndRestock(order: Order, trackingNote: String): Result<Unit> {
+        val path = "orders/${order.id}"
+        return try {
+            requireUserId()
+            val qtyByProductId = order.items
+                .filter { it.productId.isNotBlank() && it.quantity > 0L }
+                .groupBy { it.productId }
+                .mapValues { (_, items) -> items.sumOf { it.quantity } }
+
+            db.runTransaction { transaction ->
+                val productSnaps = qtyByProductId.keys.map { prodId ->
+                    val ref = db.collection("products").document(prodId)
+                    Triple(prodId, ref, transaction.get(ref))
+                }
+
+                productSnaps.forEach { (prodId, ref, snap) ->
+                    if (snap.exists()) {
+                        val current = snap.getLong("stockCount") ?: 0L
+                        val addQty = qtyByProductId[prodId] ?: 0L
+                        transaction.update(
+                            ref,
+                            mapOf(
+                                "stockCount" to (current + addQty).coerceAtMost(1_000_000L),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+
+                val updates = mutableMapOf<String, Any>(
+                    "status" to OrderStatus.RETURN_COMPLETED.name,
+                    "trackingNote" to trackingNote.trim().take(250),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (order.returnType == OrderReturnType.RETURN.name && order.paymentStatus == "PAID") {
+                    updates["paymentStatus"] = "REFUNDED"
+                }
+                transaction.update(db.collection("orders").document(order.id), updates)
+            }.await()
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adminCancelAndRestockOrder(order: Order): Result<Unit> {
+        val path = "orders/${order.id}"
+        return try {
+            requireUserId()
+            val qtyByProductId = order.items
+                .filter { it.productId.isNotBlank() && it.quantity > 0L }
+                .groupBy { it.productId }
+                .mapValues { (_, items) -> items.sumOf { it.quantity } }
+
+            db.runTransaction { transaction ->
+                val productSnaps = qtyByProductId.keys.map { prodId ->
+                    val ref = db.collection("products").document(prodId)
+                    Triple(prodId, ref, transaction.get(ref))
+                }
+                productSnaps.forEach { (prodId, ref, snap) ->
+                    if (snap.exists()) {
+                        val current = snap.getLong("stockCount") ?: 0L
+                        val addQty = qtyByProductId[prodId] ?: 0L
+                        transaction.update(
+                            ref,
+                            mapOf(
+                                "stockCount" to (current + addQty).coerceAtMost(1_000_000L),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+                transaction.update(
+                    db.collection("orders").document(order.id),
+                    mapOf(
+                        "trackingNote" to "Cancelled • Stock restored to Trivokart inventory",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeMerchantUpiSettings(): Flow<StorePaymentSettings?> = flow {
+        val uid = requireUserId()
+        val path = "store_settings/upi_merchant"
+        emitAll(
+            db.collection("store_settings").document("upi_merchant")
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            StorePaymentSettings::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else null
+                }
+                .catch { error ->
+                    logStreamErrorIfAuthenticated(error, OperationType.GET, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveMerchantUpiSettings(
+        upiId: String,
+        payeeName: String,
+        merchantNote: String
+    ): Result<Unit> {
+        val path = "store_settings/upi_merchant"
+        return try {
+            val uid = requireUserId()
+            val cleanUpi = upiId.trim()
+            require(StorePaymentSettings.upiIdRegex.matches(cleanUpi)) {
+                "Enter a valid UPI ID (e.g. name@okicici or mobile@ybl)."
+            }
+            val cleanPayee = payeeName.trim().ifBlank { "Tribhuvan Goyal - Trivokart" }.take(80)
+            require(cleanPayee.length >= 2) { "Payee name must be at least 2 characters." }
+            val cleanNote = merchantNote.trim().take(120)
+
+            val docRef = db.collection("store_settings").document("upi_merchant")
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                docRef.update(
+                    mapOf(
+                        "upiId" to cleanUpi,
+                        "payeeName" to cleanPayee,
+                        "merchantNote" to cleanNote,
+                        "updatedBy" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(
+                    mapOf(
+                        "upiId" to cleanUpi,
+                        "payeeName" to cleanPayee,
+                        "merchantNote" to cleanNote,
+                        "updatedBy" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
     }

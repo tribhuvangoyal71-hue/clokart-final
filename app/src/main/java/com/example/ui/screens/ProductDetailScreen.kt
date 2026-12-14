@@ -19,9 +19,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.LocalShipping
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
@@ -47,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -56,6 +61,7 @@ import com.example.model.Product
 import com.example.ui.components.ColorSwatchChip
 import com.example.ui.components.ProductVisualArtwork
 import com.example.ui.components.formatInr
+import com.example.ui.components.shareClokartProduct
 import com.example.ui.theme.MintContainer
 import com.example.ui.theme.MintSuccess
 
@@ -64,7 +70,10 @@ import com.example.ui.theme.MintSuccess
 fun ProductDetailScreen(
     product: Product?,
     isBusy: Boolean,
+    isWishlisted: Boolean = false,
+    personalReferralCode: String = "",
     onBack: () -> Unit,
+    onToggleWishlist: () -> Unit = {},
     onAddToCart: (Product, Long, String, String, String) -> Unit,
     onBuyNow: (Product, Long, String, String, String) -> Unit
 ) {
@@ -91,6 +100,7 @@ fun ProductDetailScreen(
         return
     }
 
+    val context = LocalContext.current
     val category = remember(product.categoryId) { ClokartCatalog.categoryById(product.categoryId) }
     val sizes = product.sizes.ifEmpty { listOf("Standard") }
     val colors = product.colors.ifEmpty { listOf("Default") }
@@ -112,6 +122,27 @@ fun ProductDetailScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("detail_back_button")) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = onToggleWishlist,
+                        modifier = Modifier.size(48.dp).testTag("detail_wishlist_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isWishlisted) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = if (isWishlisted) "Remove from wishlist" else "Save to wishlist",
+                            tint = if (isWishlisted) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    IconButton(
+                        onClick = { shareClokartProduct(context, product, personalReferralCode) },
+                        modifier = Modifier.size(48.dp).testTag("product_share_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = "Share ${product.name}"
+                        )
                     }
                 }
             )
@@ -192,14 +223,21 @@ fun ProductDetailScreen(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
+                val stockLabel = when {
+                    product.stockCount <= 0L -> "Out of Stock"
+                    product.stockCount <= 5L -> "Hurry! Only ${product.stockCount} left"
+                    else -> "In Stock (${product.stockCount})"
+                }
+                val isLowOrOut = product.stockCount <= 5L
                 Surface(
-                    color = if (product.stockCount > 0) MintContainer else MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                    color = if (isLowOrOut) MaterialTheme.colorScheme.errorContainer else MintContainer,
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Text(
-                        text = if (product.stockCount > 0) "In Stock (${product.stockCount})" else "Out of Stock",
+                        text = stockLabel,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (product.stockCount > 0) MintSuccess else MaterialTheme.colorScheme.error,
+                        color = if (isLowOrOut) MaterialTheme.colorScheme.onErrorContainer else MintSuccess,
+                        fontWeight = if (isLowOrOut) FontWeight.Bold else FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
@@ -338,6 +376,15 @@ fun ProductDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.LocalOffer, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "Use TRIVO10 (10% OFF), WELCOME100, or FREESHIP in Cart",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.LocalShipping, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(10.dp))
                         Text("Free delivery on orders ₹999+ • Online & Cash on Delivery available", style = MaterialTheme.typography.bodySmall)
@@ -345,7 +392,7 @@ fun ProductDetailScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Verified, contentDescription = null, tint = MintSuccess)
                         Spacer(Modifier.width(10.dp))
-                        Text("Quality verified by Clokart Founder & CEO Tribhuvan Goyal", style = MaterialTheme.typography.bodySmall)
+                        Text("Quality verified by Trivokart Founder & CEO Tribhuvan Goyal", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }

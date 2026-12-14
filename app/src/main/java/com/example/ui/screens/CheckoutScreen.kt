@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -20,7 +26,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -33,6 +42,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -47,16 +57,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.model.CartItem
+import com.example.model.ClokartPromotions
 import com.example.model.PaymentMethod
+import com.example.model.StorePaymentSettings
 import com.example.model.UserProfile
+import com.example.ui.components.copyTextToClipboard
 import com.example.ui.components.formatInr
 import com.example.ui.theme.MintContainer
 import com.example.ui.theme.MintSuccess
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -67,9 +82,12 @@ fun CheckoutScreen(
     currentUserEmail: String,
     currentUserName: String,
     isBusy: Boolean,
+    appliedCouponCode: String = "",
+    merchantUpiSettings: StorePaymentSettings? = null,
     onBack: () -> Unit,
-    onPlaceOrder: (UserProfile, PaymentMethod, String) -> Unit
+    onPlaceOrder: (UserProfile, PaymentMethod, String, String, Boolean) -> Unit
 ) {
+    val context = LocalContext.current
     var fullName by remember { mutableStateOf(initialProfile?.fullName?.ifBlank { currentUserName } ?: currentUserName) }
     var phone by remember { mutableStateOf(initialProfile?.phone ?: "") }
     var addressLine by remember { mutableStateOf(initialProfile?.addressLine ?: "") }
@@ -88,20 +106,72 @@ fun CheckoutScreen(
         }
     }
 
-    var paymentMethod by remember { mutableStateOf(PaymentMethod.ONLINE) }
-    var onlineChannel by remember { mutableStateOf("UPI") }
+    val upiConfigured = merchantUpiSettings?.hasValidUpi() == true
+    var paymentMethod by remember { mutableStateOf(if (upiConfigured) PaymentMethod.ONLINE else PaymentMethod.COD) }
+    var onlineChannel by remember { mutableStateOf("GPay / UPI") }
+    var upiTxnRef by remember { mutableStateOf("") }
+    var upiPaidDirectly by remember { mutableStateOf(false) }
+    var upiFeedback by remember { mutableStateOf<String?>(null) }
 
     val subtotal = cartItems.sumOf { it.priceInr * it.quantity }
-    val deliveryFee = if (subtotal >= 999.0) 0.0 else 49.0
-    val total = subtotal + deliveryFee
+    val pricing = ClokartPromotions.calculatePricing(subtotal, appliedCouponCode)
+    val deliveryFee = pricing.deliveryFeeInr
+    val total = pricing.totalInr
 
-    val canSubmit = !isBusy &&
-        cartItems.isNotEmpty() &&
-        fullName.isNotBlank() &&
+    val upiPaymentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val rawResponse = result.data?.getStringExtra("response").orEmpty()
+        val parsedStatus = parseUpiField(rawResponse, "Status")
+            .ifBlank { result.data?.getStringExtra("Status").orEmpty() }
+            .trim()
+            .uppercase(Locale.US)
+        val parsedRef = parseUpiField(rawResponse, "txnRef")
+            .ifBlank { parseUpiField(rawResponse, "ApprovalRefNo") }
+            .ifBlank { parseUpiField(rawResponse, "txnId") }
+            .trim()
+
+        if (parsedRef.isNotBlank() && upiTxnRef.isBlank()) {
+            upiTxnRef = parsedRef
+        }
+
+        when {
+            result.resultCode == Activity.RESULT_OK && parsedStatus == "SUCCESS" -> {
+                upiPaidDirectly = true
+                upiFeedback = "UPI payment successful! Tap 'Confirm & Place Order' below."
+            }
+            parsedStatus == "SUBMITTED" || parsedStatus == "PENDING" -> {
+                upiPaidDirectly = false
+                upiFeedback = "UPI payment submitted. Enter 12-digit UTR below & place order for verification."
+            }
+            parsedStatus == "FAILURE" || parsedStatus == "FAILED" -> {
+                upiPaidDirectly = false
+                upiFeedback = "UPI payment failed or was cancelled. Retry or choose Cash on Delivery."
+            }
+            else -> {
+                upiPaidDirectly = false
+                upiFeedback = if (result.resultCode == Activity.RESULT_CANCELED) {
+                    "UPI app closed before completion. If amount debited, enter UTR below."
+                } else {
+                    "If you completed payment in your UPI app, enter the 12-digit UTR ref below."
+                }
+            }
+        }
+    }
+
+    val addressValid = fullName.isNotBlank() &&
         phone.trim().length >= 5 &&
         addressLine.isNotBlank() &&
         city.isNotBlank() &&
         pincode.isNotBlank()
+
+    val onlinePaymentReady = if (paymentMethod == PaymentMethod.ONLINE) {
+        upiConfigured && (upiPaidDirectly || upiTxnRef.trim().length >= 6)
+    } else {
+        true
+    }
+
+    val canSubmit = !isBusy && cartItems.isNotEmpty() && addressValid && onlinePaymentReady
 
     Scaffold(
         topBar = {
@@ -197,7 +267,7 @@ fun CheckoutScreen(
                 }
             }
 
-            // Section 2: Payment Method (Online & Cash on Delivery)
+            // Section 2: Payment Method (Asli UPI Deep Link & Cash on Delivery)
             Card(
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -212,7 +282,7 @@ fun CheckoutScreen(
                         Text("Payment Method", style = MaterialTheme.typography.titleMedium)
                     }
 
-                    // Online Payment Option
+                    // Real UPI Payment Option
                     Surface(
                         onClick = { paymentMethod = PaymentMethod.ONLINE },
                         shape = RoundedCornerShape(16.dp),
@@ -223,7 +293,10 @@ fun CheckoutScreen(
                         },
                         modifier = Modifier.fillMaxWidth().testTag("payment_option_online")
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 RadioButton(
                                     selected = paymentMethod == PaymentMethod.ONLINE,
@@ -240,18 +313,157 @@ fun CheckoutScreen(
                                     )
                                 }
                             }
+
                             if (paymentMethod == PaymentMethod.ONLINE) {
-                                Spacer(Modifier.height(8.dp))
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(start = 12.dp)
+                                    modifier = Modifier.padding(start = 8.dp)
                                 ) {
-                                    listOf("UPI", "Card", "NetBanking").forEach { channel ->
+                                    listOf("GPay / UPI", "PhonePe", "Paytm", "BHIM").forEach { channel ->
                                         FilterChip(
                                             selected = onlineChannel == channel,
                                             onClick = { onlineChannel = channel },
                                             label = { Text(channel) }
                                         )
+                                    }
+                                }
+
+                                if (upiConfigured && merchantUpiSettings != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = merchantUpiSettings.payeeName.ifBlank { "Trivokart Official" },
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                    Text(
+                                                        text = "UPI ID: ${merchantUpiSettings.upiId}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        copyTextToClipboard(
+                                                            context,
+                                                            "Trivokart UPI ID",
+                                                            merchantUpiSettings.upiId
+                                                        )
+                                                        upiFeedback = "UPI ID ${merchantUpiSettings.upiId} copied!"
+                                                    }
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.ContentCopy,
+                                                        contentDescription = "Copy UPI ID"
+                                                    )
+                                                }
+                                            }
+
+                                            if (merchantUpiSettings.merchantNote.isNotBlank()) {
+                                                Text(
+                                                    text = merchantUpiSettings.merchantNote,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val txnRef = "TRV${System.currentTimeMillis()}"
+                                                    val amountStr = String.format(Locale.US, "%.2f", total)
+                                                    val upiUri = Uri.Builder()
+                                                        .scheme("upi")
+                                                        .authority("pay")
+                                                        .appendQueryParameter("pa", merchantUpiSettings.upiId.trim())
+                                                        .appendQueryParameter("pn", merchantUpiSettings.payeeName.ifBlank { "Trivokart" })
+                                                        .appendQueryParameter("tr", txnRef)
+                                                        .appendQueryParameter("tn", "Trivokart Order Payment")
+                                                        .appendQueryParameter("am", amountStr)
+                                                        .appendQueryParameter("cu", "INR")
+                                                        .build()
+                                                    val intent = Intent(Intent.ACTION_VIEW, upiUri)
+                                                    try {
+                                                        upiPaymentLauncher.launch(intent)
+                                                    } catch (_: ActivityNotFoundException) {
+                                                        upiFeedback = "No UPI app detected on this device. Copy UPI ID above to pay & enter UTR, or choose Cash on Delivery."
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("launch_upi_app_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.OpenInNew,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text("Open UPI App & Pay ${formatInr(total)}")
+                                            }
+
+                                            OutlinedTextField(
+                                                value = upiTxnRef,
+                                                onValueChange = { upiTxnRef = it },
+                                                label = { Text("UPI UTR / Transaction Ref (min 6 chars)") },
+                                                placeholder = { Text("e.g. 429108553129") },
+                                                singleLine = true,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("checkout_utr_input")
+                                            )
+
+                                            if (upiFeedback != null) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = if (upiPaidDirectly) MintContainer else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text(
+                                                        text = upiFeedback!!,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = if (upiPaidDirectly) MintSuccess else MaterialTheme.colorScheme.onSecondaryContainer,
+                                                        modifier = Modifier.padding(10.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Info,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onErrorContainer
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                text = "Official Trivokart UPI ID abhi CEO ne configure nahi kiya hai. Kripya Cash on Delivery (COD) select karein.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onErrorContainer
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -328,6 +540,35 @@ fun CheckoutScreen(
                             color = if (deliveryFee == 0.0) MintSuccess else MaterialTheme.colorScheme.onSurface
                         )
                     }
+                    if (pricing.discountInr > 0.0) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                text = "Coupon (${pricing.appliedCouponCode})",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MintSuccess
+                            )
+                            Text(
+                                text = "- ${formatInr(pricing.discountInr)}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MintSuccess
+                            )
+                        }
+                    } else if (pricing.appliedCouponCode == "FREESHIP") {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                text = "Promo FREESHIP",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MintSuccess
+                            )
+                            Text(
+                                text = "Free Delivery",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MintSuccess
+                            )
+                        }
+                    }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Total Payable", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
@@ -353,12 +594,24 @@ fun CheckoutScreen(
                         Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = MintSuccess)
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "Ready to place order via ${paymentMethod.label}",
+                            text = if (paymentMethod == PaymentMethod.ONLINE && upiPaidDirectly) {
+                                "UPI payment confirmed! Ready to reserve stock & place order."
+                            } else if (paymentMethod == PaymentMethod.ONLINE) {
+                                "UTR recorded! Ready to place order for CEO UPI verification."
+                            } else {
+                                "Ready to reserve stock & place COD order."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MintSuccess
                         )
                     }
                 }
+            } else if (paymentMethod == PaymentMethod.ONLINE && addressValid && upiConfigured && !onlinePaymentReady) {
+                Text(
+                    text = "Pay via UPI app above OR enter your 12-digit UTR number to confirm Real UPI order.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             Button(
@@ -375,7 +628,9 @@ fun CheckoutScreen(
                             pincode = pincode.trim()
                         ),
                         paymentMethod,
-                        onlineChannel
+                        onlineChannel,
+                        upiTxnRef.trim(),
+                        upiPaidDirectly
                     )
                 },
                 enabled = canSubmit,
@@ -395,7 +650,7 @@ fun CheckoutScreen(
                 } else {
                     Text(
                         text = if (paymentMethod == PaymentMethod.ONLINE) {
-                            "Pay ${formatInr(total)} & Place Order"
+                            "Confirm UPI Order (${formatInr(total)})"
                         } else {
                             "Place COD Order (${formatInr(total)})"
                         },
@@ -407,4 +662,16 @@ fun CheckoutScreen(
             Spacer(Modifier.height(18.dp))
         }
     }
+}
+
+private fun parseUpiField(rawResponse: String, key: String): String {
+    if (rawResponse.isBlank()) return ""
+    return rawResponse.split("&")
+        .mapNotNull { pair ->
+            val idx = pair.indexOf('=')
+            if (idx > 0) pair.substring(0, idx) to pair.substring(idx + 1) else null
+        }
+        .firstOrNull { (k, _) -> k.equals(key, ignoreCase = true) }
+        ?.second
+        .orEmpty()
 }

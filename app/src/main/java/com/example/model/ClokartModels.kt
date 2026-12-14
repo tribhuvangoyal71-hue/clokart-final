@@ -31,13 +31,27 @@ import com.google.firebase.firestore.ServerTimestamp
 
 const val FOUNDER_NAME = "Tribhuvan Goyal"
 const val FOUNDER_EMAIL = "tribhuvangoyal71@gmail.com"
+const val CLOKART_APP_LINK = "https://github.com/tribhuvangoyal71-hue/clokart-final/releases/latest/download/Trivokart.apk"
 
 enum class OrderStatus(val label: String, val stepIndex: Int) {
     PLACED("Order Placed", 0),
     PACKING("Packing", 1),
     SHIPPED("Shipped", 2),
     DELIVERED("Delivered", 3),
+    RETURN_REQUESTED("Return Requested", 4),
+    REPLACEMENT_REQUESTED("Replacement Requested", 4),
+    RETURN_APPROVED("Pickup Approved", 5),
+    RETURN_COMPLETED("Returned & Settled", 6),
+    RETURN_REJECTED("Request Declined", 3),
     CANCELLED("Cancelled", -1);
+
+    fun isReturnLifecycle(): Boolean = this in setOf(
+        RETURN_REQUESTED,
+        REPLACEMENT_REQUESTED,
+        RETURN_APPROVED,
+        RETURN_COMPLETED,
+        RETURN_REJECTED
+    )
 
     companion object {
         fun fromRaw(raw: String): OrderStatus =
@@ -45,13 +59,41 @@ enum class OrderStatus(val label: String, val stepIndex: Int) {
     }
 }
 
+enum class OrderReturnType(val label: String) {
+    RETURN("Return & Refund"),
+    REPLACEMENT("Free Replacement");
+
+    companion object {
+        fun fromRaw(raw: String): OrderReturnType? =
+            entries.firstOrNull { it.name == raw }
+    }
+}
+
 enum class PaymentMethod(val label: String, val subtitle: String) {
-    ONLINE("Online Payment", "UPI, Debit/Credit Card, NetBanking"),
+    ONLINE("Real UPI Payment", "Pay via Google Pay, PhonePe, Paytm or BHIM"),
     COD("Cash on Delivery", "Pay cash when your order arrives");
 
     companion object {
         fun fromRaw(raw: String): PaymentMethod =
             entries.firstOrNull { it.name == raw } ?: COD
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class StorePaymentSettings(
+    @DocumentId val id: String = "",
+    val upiId: String = "",
+    val payeeName: String = "Tribhuvan Goyal - Trivokart",
+    val merchantNote: String = "Pay safely to Trivokart official UPI",
+    val updatedBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun hasValidUpi(): Boolean = upiIdRegex.matches(upiId.trim())
+
+    companion object {
+        val upiIdRegex = Regex("^[a-zA-Z0-9.\\-_]+@[a-zA-Z0-9]+$")
     }
 }
 
@@ -170,15 +212,148 @@ data class Order(
     val paymentMethod: String = PaymentMethod.COD.name,
     val paymentStatus: String = "PENDING_COD",
     val paymentRef: String = "",
+    val upiTxnRef: String = "",
     val subtotalInr: Double = 0.0,
     val deliveryFeeInr: Double = 0.0,
+    val discountInr: Double = 0.0,
+    val couponCode: String = "",
     val totalInr: Double = 0.0,
     val status: String = OrderStatus.PLACED.name,
+    val returnType: String = "",
+    val returnReason: String = "",
     val trackingNote: String = "",
     val items: List<OrderLineItem> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class WishlistItem(
+    @DocumentId val id: String = "",
+    val productId: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+data class PromoCoupon(
+    val code: String,
+    val title: String,
+    val subtitle: String,
+    val minOrderInr: Double
+)
+
+data class PricingBreakdown(
+    val subtotalInr: Double,
+    val deliveryFeeInr: Double,
+    val discountInr: Double,
+    val totalInr: Double,
+    val appliedCouponCode: String,
+    val couponMessage: String
+)
+
+object ClokartPromotions {
+    const val FREE_DELIVERY_THRESHOLD = 999.0
+    const val STANDARD_DELIVERY_FEE = 49.0
+
+    val coupons: List<PromoCoupon> = listOf(
+        PromoCoupon(
+            code = "TRIVO10",
+            title = "10% OFF",
+            subtitle = "Up to ₹300 off on ₹499+",
+            minOrderInr = 499.0
+        ),
+        PromoCoupon(
+            code = "WELCOME100",
+            title = "Flat ₹100 OFF",
+            subtitle = "On orders ₹799 & above",
+            minOrderInr = 799.0
+        ),
+        PromoCoupon(
+            code = "FREESHIP",
+            title = "Free Delivery",
+            subtitle = "Save ₹49 on ₹299+",
+            minOrderInr = 299.0
+        )
+    )
+
+    private val referralCodeRegex = Regex("^(TRV|CLK)[A-Z0-9]{5,20}$")
+
+    fun buildPersonalReferralCode(displayName: String, userId: String): String {
+        val nameTag = displayName.uppercase()
+            .filter { it in 'A'..'Z' }
+            .take(3)
+            .ifBlank { "VIP" }
+        val uidTag = userId.uppercase()
+            .filter { it in 'A'..'Z' || it in '0'..'9' }
+            .takeLast(5)
+            .ifBlank { "10001" }
+        return "TRV$nameTag$uidTag"
+    }
+
+    fun calculatePricing(subtotalInr: Double, rawCouponCode: String): PricingBreakdown {
+        val code = rawCouponCode.trim().uppercase()
+        var deliveryFee = if (subtotalInr >= FREE_DELIVERY_THRESHOLD || subtotalInr <= 0.0) 0.0 else STANDARD_DELIVERY_FEE
+        var discount = 0.0
+        var applied = ""
+        var message = ""
+
+        when {
+            code == "TRIVO10" || code == "CLOKART10" -> {
+                if (subtotalInr >= 499.0) {
+                    discount = (subtotalInr * 0.10).coerceAtMost(300.0).coerceAtMost(subtotalInr * 0.5)
+                    discount = kotlin.math.round(discount)
+                    applied = code
+                    message = "$code applied! You save ₹${discount.toInt()}"
+                } else {
+                    message = "Add ₹${(499.0 - subtotalInr).toInt()} more to use $code"
+                }
+            }
+            code == "WELCOME100" -> {
+                if (subtotalInr >= 799.0) {
+                    discount = 100.0.coerceAtMost(subtotalInr * 0.5)
+                    applied = code
+                    message = "WELCOME100 applied! Flat ₹${discount.toInt()} OFF"
+                } else {
+                    message = "Add ₹${(799.0 - subtotalInr).toInt()} more to use WELCOME100"
+                }
+            }
+            code == "FREESHIP" -> {
+                if (subtotalInr >= 299.0) {
+                    deliveryFee = 0.0
+                    applied = code
+                    message = "FREESHIP applied! Free delivery unlocked"
+                } else {
+                    message = "Add ₹${(299.0 - subtotalInr).toInt()} more to use FREESHIP"
+                }
+            }
+            code.matches(referralCodeRegex) -> {
+                if (subtotalInr >= 499.0) {
+                    discount = 100.0.coerceAtMost(subtotalInr * 0.5)
+                    applied = code
+                    message = "Referral $code applied! Flat ₹${discount.toInt()} OFF"
+                } else {
+                    message = "Add ₹${(499.0 - subtotalInr).toInt()} more to use referral $code"
+                }
+            }
+            code.isEmpty() -> {
+                applied = ""
+            }
+            else -> {
+                message = "Invalid code. Try TRIVO10, WELCOME100, FREESHIP, or a TRV referral code"
+            }
+        }
+
+        val total = (subtotalInr + deliveryFee - discount).coerceAtLeast(if (subtotalInr > 0.0) 1.0 else 0.0)
+        return PricingBreakdown(
+            subtotalInr = subtotalInr,
+            deliveryFeeInr = deliveryFee,
+            discountInr = discount,
+            totalInr = total,
+            appliedCouponCode = applied,
+            couponMessage = message
+        )
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -332,7 +507,7 @@ object ClokartCatalog {
     fun defaultStarterProducts(createdByUid: String): List<Product> = listOf(
         // 1. Clothes & Innerwear
         Product(
-            name = "Clokart Classic Oxford Cotton Shirt",
+            name = "Trivokart Classic Oxford Cotton Shirt",
             description = "Breathable 100% combed cotton casual & smart shirt with crisp collar.",
             categoryId = "clothes",
             subCategory = "Shirts",
@@ -430,7 +605,7 @@ object ClokartCatalog {
             createdBy = createdByUid
         ),
         Product(
-            name = "Clokart Heritage Handcrafted Leather Formal Shoes",
+            name = "Trivokart Heritage Handcrafted Leather Formal Shoes",
             description = "Cushioned memory-foam insole genuine leather Oxford & Derby shoes.",
             categoryId = "formal",
             subCategory = "Formal Shoes",
@@ -464,7 +639,7 @@ object ClokartCatalog {
         ),
         // 5. Electric & Electronics
         Product(
-            name = "Clokart Smart Wi-Fi App-Controlled Ceiling Fan",
+            name = "Trivokart Smart Wi-Fi App-Controlled Ceiling Fan",
             description = "BLDC energy-saving fan controlled right from your phone with timer & breeze modes.",
             categoryId = "electric",
             subCategory = "Phone-Controlled Fans",

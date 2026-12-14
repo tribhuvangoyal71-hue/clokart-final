@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -54,8 +55,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.auth.signOut
+import com.example.model.CLOKART_APP_LINK
 import com.example.model.FOUNDER_NAME
 import com.example.model.UserProfile
+import com.example.ui.components.ClokartReferAndShareCard
+import com.example.ui.components.copyTextToClipboard
+import com.example.ui.components.openClokartAppLink
+import com.example.ui.components.shareClokartApp
 import com.example.ui.viewmodel.UiState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -67,8 +73,10 @@ fun ProfileScreen(
     isFounder: Boolean,
     profileState: UiState<UserProfile?>,
     isBusy: Boolean,
+    personalReferralCode: String = "",
     onBack: () -> Unit,
     onSaveProfile: (UserProfile) -> Unit,
+    onStatusMessage: (String) -> Unit = {},
     onOpenCeoPortal: () -> Unit
 ) {
     val context = LocalContext.current
@@ -140,7 +148,7 @@ fun ProfileScreen(
                     Spacer(Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = fullName.ifBlank { "Clokart Shopper" },
+                            text = fullName.ifBlank { "Trivokart Shopper" },
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onPrimary
                         )
@@ -213,6 +221,22 @@ fun ProfileScreen(
                     }
                 }
             }
+
+            // Share with Friends, Referral Code & Highlighted App Link
+            ClokartReferAndShareCard(
+                referralCode = personalReferralCode.ifBlank { "TRIVO10" },
+                onShareWithFriends = { shareClokartApp(context, personalReferralCode) },
+                onCopyCode = {
+                    val code = personalReferralCode.ifBlank { "TRIVO10" }
+                    copyTextToClipboard(context, "Trivokart Referral Code", code)
+                    onStatusMessage("Referral code $code copied!")
+                },
+                onCopyLink = {
+                    copyTextToClipboard(context, "Trivokart App Link", CLOKART_APP_LINK)
+                    onStatusMessage("Trivokart app link copied!")
+                },
+                onOpenLink = { openClokartAppLink(context) }
+            )
 
             // Saved Customer Phone & Delivery Address
             Card(

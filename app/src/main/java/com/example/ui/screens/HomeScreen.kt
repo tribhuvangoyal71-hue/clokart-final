@@ -1,11 +1,14 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedContent
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,8 +33,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.LocalOffer
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material.icons.rounded.Storefront
@@ -42,6 +51,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -62,20 +72,37 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.CLOKART_APP_LINK
 import com.example.model.CategoryInfo
 import com.example.model.ClokartCatalog
+import com.example.model.ClokartPromotions
 import com.example.model.FOUNDER_NAME
 import com.example.model.Product
+import com.example.model.PromoCoupon
 import com.example.ui.components.ClokartProductCard
+import com.example.ui.components.ClokartReferAndShareCard
+import com.example.ui.components.copyTextToClipboard
+import com.example.ui.components.openClokartAppLink
+import com.example.ui.components.shareClokartApp
 import com.example.ui.theme.IndigoBright
 import com.example.ui.theme.IndigoPrimary
+import com.example.ui.theme.MintContainer
+import com.example.ui.theme.MintSuccess
 import com.example.ui.viewmodel.UiState
+
+private enum class HomeShowcaseFilter(val label: String) {
+    ALL("All"),
+    DEALS("Top Deals %"),
+    UNDER_999("Under ₹999"),
+    SAVED("Saved")
+}
 
 @Composable
 fun HomeScreen(
@@ -84,18 +111,43 @@ fun HomeScreen(
     cartCount: Int,
     isFounder: Boolean,
     isBusy: Boolean,
+    wishlistIds: Set<String> = emptySet(),
+    recentlyViewedProducts: List<Product> = emptyList(),
+    appliedCouponCode: String = "",
+    personalReferralCode: String = "",
     onSearchChange: (String) -> Unit,
     onProfileClick: () -> Unit,
     onCartClick: () -> Unit,
     onCategoryClick: (String) -> Unit,
     onProductClick: (Product) -> Unit,
     onQuickAdd: (Product) -> Unit,
+    onToggleWishlist: (Product) -> Unit = {},
+    onApplyCoupon: (String) -> Unit = {},
+    onStatusMessage: (String) -> Unit = {},
     onOpenCeoPortal: () -> Unit,
+    onOpenAiAssistant: () -> Unit = {},
     onSeedCatalog: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showContent by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { showContent = true }
+    val context = LocalContext.current
+    var selectedFilter by remember { mutableStateOf(HomeShowcaseFilter.ALL) }
+
+    val voiceSearchLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+            if (!spoken.isNullOrBlank()) {
+                onSearchChange(spoken)
+                onStatusMessage("Voice search: \"$spoken\"")
+            }
+        }
+    }
 
     val products = (productsState as? UiState.Success)?.data ?: emptyList()
     val filteredProducts = remember(products, searchQuery) {
@@ -109,6 +161,24 @@ fun HomeScreen(
                     it.description.lowercase().contains(q) ||
                     ClokartCatalog.categoryById(it.categoryId).title.lowercase().contains(q)
             }
+        }
+    }
+    val megaDeals = remember(products) {
+        products
+            .filter { it.originalPriceInr > it.priceInr }
+            .sortedByDescending { (it.originalPriceInr - it.priceInr) / it.originalPriceInr }
+            .take(8)
+    }
+    val showcaseProducts = remember(products, selectedFilter, wishlistIds) {
+        when (selectedFilter) {
+            HomeShowcaseFilter.ALL -> products.sortedByDescending { it.featured }
+            HomeShowcaseFilter.DEALS -> products
+                .filter { it.originalPriceInr > it.priceInr }
+                .sortedByDescending { (it.originalPriceInr - it.priceInr) / it.originalPriceInr }
+            HomeShowcaseFilter.UNDER_999 -> products
+                .filter { it.priceInr <= 999.0 }
+                .sortedBy { it.priceInr }
+            HomeShowcaseFilter.SAVED -> products.filter { it.id in wishlistIds }
         }
     }
 
@@ -144,7 +214,7 @@ fun HomeScreen(
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Rounded.ShoppingBag,
-                                        contentDescription = "Clokart",
+                                        contentDescription = "Trivokart",
                                         tint = Color.White,
                                         modifier = Modifier.size(24.dp)
                                     )
@@ -153,7 +223,7 @@ fun HomeScreen(
                             Spacer(Modifier.width(10.dp))
                             Column {
                                 Text(
-                                    text = "CLOKART",
+                                    text = "TRIVOKART",
                                     style = MaterialTheme.typography.titleLarge,
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold
@@ -167,6 +237,17 @@ fun HomeScreen(
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { shareClokartApp(context, personalReferralCode) },
+                                modifier = Modifier.size(48.dp).testTag("home_share_app_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Share,
+                                    contentDescription = "Share Trivokart App",
+                                    tint = Color.White
+                                )
+                            }
+
                             IconButton(
                                 onClick = onCartClick,
                                 modifier = Modifier.size(48.dp).testTag("home_cart_button")
@@ -235,11 +316,34 @@ fun HomeScreen(
                             )
                         },
                         trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { onSearchChange("") }) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { onSearchChange("") }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Clear search"
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Bolkar product dhoondhein...")
+                                        }
+                                        try {
+                                            voiceSearchLauncher.launch(intent)
+                                        } catch (_: ActivityNotFoundException) {
+                                            onStatusMessage("Voice search is not supported on this device.")
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("home_voice_search_button")
+                                ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Clear search"
+                                        imageVector = Icons.Rounded.Mic,
+                                        contentDescription = "Voice search",
+                                        tint = MaterialTheme.colorScheme.secondary
                                     )
                                 }
                             }
@@ -282,7 +386,11 @@ fun HomeScreen(
 
             if (filteredProducts.isEmpty()) {
                 item {
-                    EmptySearchCard(query = searchQuery, onReset = { onSearchChange("") })
+                    EmptySearchCard(
+                        query = searchQuery,
+                        onReset = { onSearchChange("") },
+                        onAskAi = onOpenAiAssistant
+                    )
                 }
             } else {
                 items(filteredProducts.chunked(2)) { pair ->
@@ -297,7 +405,9 @@ fun HomeScreen(
                                 product = product,
                                 onClick = { onProductClick(product) },
                                 onQuickAdd = { onQuickAdd(product) },
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f),
+                                isWishlisted = product.id in wishlistIds,
+                                onToggleWishlist = { onToggleWishlist(product) }
                             )
                         }
                         if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -322,7 +432,7 @@ fun HomeScreen(
                         Box(modifier = Modifier.fillMaxWidth().height(176.dp)) {
                             Image(
                                 painter = painterResource(id = R.drawable.img_hero_banner_1797194964520),
-                                contentDescription = "Clokart Grand Collection",
+                                contentDescription = "Trivokart Grand Collection",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -370,6 +480,71 @@ fun HomeScreen(
                                     color = Color.White.copy(alpha = 0.88f)
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            // Trivokart AI Shopping Assistant Entry Card
+            item {
+                Card(
+                    onClick = onOpenAiAssistant,
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("open_ai_assistant_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = "Trivokart AI Assistant",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = "Ask Trivokart AI Assistant",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "Budget gifts, fashion picks & deals bolkar poochein",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = onOpenAiAssistant,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary
+                            )
+                        ) {
+                            Text("Ask AI")
                         }
                     }
                 }
@@ -431,6 +606,51 @@ fun HomeScreen(
                 }
             }
 
+            // Special Clokart Offers (1-Tap Coupons)
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.LocalOffer,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Trivokart Special Coupons",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = "Tap to apply",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(ClokartPromotions.coupons, key = { it.code }) { coupon ->
+                            PromoCouponHomeCard(
+                                coupon = coupon,
+                                isSelected = appliedCouponCode.equals(coupon.code, ignoreCase = true),
+                                onApply = { onApplyCoupon(coupon.code) }
+                            )
+                        }
+                    }
+                }
+            }
+
             // Clean Colorful 2-Column Grid of All 10 Categories
             item {
                 Row(
@@ -468,6 +688,95 @@ fun HomeScreen(
                 }
             }
 
+            // Mega Deals Strip (Top Discounts)
+            if (megaDeals.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.LocalFireDepartment,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Mega Deals & Price Drops",
+                                    style = MaterialTheme.typography.titleLarge
+                                )
+                            }
+                            TextButton(onClick = { selectedFilter = HomeShowcaseFilter.DEALS }) {
+                                Text("See All")
+                            }
+                        }
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(megaDeals, key = { "deal_${it.id}" }) { product ->
+                                ClokartProductCard(
+                                    product = product,
+                                    onClick = { onProductClick(product) },
+                                    onQuickAdd = { onQuickAdd(product) },
+                                    modifier = Modifier.width(174.dp),
+                                    isWishlisted = product.id in wishlistIds,
+                                    onToggleWishlist = { onToggleWishlist(product) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Recently Viewed Strip
+            if (recentlyViewedProducts.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.History,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Recently Viewed",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(recentlyViewedProducts, key = { "recent_${it.id}" }) { product ->
+                                ClokartProductCard(
+                                    product = product,
+                                    onClick = { onProductClick(product) },
+                                    onQuickAdd = { onQuickAdd(product) },
+                                    modifier = Modifier.width(174.dp),
+                                    isWishlisted = product.id in wishlistIds,
+                                    onToggleWishlist = { onToggleWishlist(product) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Editorial Promo Strip
             item {
                 LazyRow(
@@ -493,33 +802,63 @@ fun HomeScreen(
                 }
             }
 
-            // Featured & Live Storefront Products
+            // Featured & Live Storefront Products + Quick Filter Chips
             item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Trending on Trivokart",
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                        }
                         Text(
-                            text = "Trending on Clokart",
-                            style = MaterialTheme.typography.titleLarge
+                            text = "${showcaseProducts.size} items",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Text(
-                        text = "${products.size} items",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(HomeShowcaseFilter.entries) { filter ->
+                            val label = if (filter == HomeShowcaseFilter.SAVED) {
+                                "Saved (${wishlistIds.size})"
+                            } else {
+                                filter.label
+                            }
+                            FilterChip(
+                                selected = selectedFilter == filter,
+                                onClick = { selectedFilter = filter },
+                                leadingIcon = if (filter == HomeShowcaseFilter.SAVED) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Favorite,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                } else null,
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("home_filter_${filter.name.lowercase()}")
+                            )
+                        }
+                    }
                 }
             }
 
@@ -562,9 +901,51 @@ fun HomeScreen(
                                 onOpenCeoPortal = onOpenCeoPortal
                             )
                         }
+                    } else if (showcaseProducts.isEmpty()) {
+                        item {
+                            Card(
+                                shape = RoundedCornerShape(20.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(20.dp).fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Favorite,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = if (selectedFilter == HomeShowcaseFilter.SAVED) {
+                                            "No Saved Wishlist Items Yet"
+                                        } else {
+                                            "No items match this filter"
+                                        },
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = if (selectedFilter == HomeShowcaseFilter.SAVED) {
+                                            "Tap the heart icon on any product to save your favorites for later."
+                                        } else {
+                                            "Switch back to All to browse every item across 10 categories."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    TextButton(onClick = { selectedFilter = HomeShowcaseFilter.ALL }) {
+                                        Text("Show All Products")
+                                    }
+                                }
+                            }
+                        }
                     } else {
-                        val showcase = products.sortedByDescending { it.featured }
-                        items(showcase.chunked(2)) { pair ->
+                        items(showcaseProducts.chunked(2)) { pair ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -576,7 +957,9 @@ fun HomeScreen(
                                         product = product,
                                         onClick = { onProductClick(product) },
                                         onQuickAdd = { onQuickAdd(product) },
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f),
+                                        isWishlisted = product.id in wishlistIds,
+                                        onToggleWishlist = { onToggleWishlist(product) }
                                     )
                                 }
                                 if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -584,6 +967,24 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                ClokartReferAndShareCard(
+                    referralCode = personalReferralCode.ifBlank { "TRIVO10" },
+                    onShareWithFriends = { shareClokartApp(context, personalReferralCode) },
+                    onCopyCode = {
+                        val code = personalReferralCode.ifBlank { "TRIVO10" }
+                        copyTextToClipboard(context, "Trivokart Referral Code", code)
+                        onStatusMessage("Referral code $code copied!")
+                    },
+                    onCopyLink = {
+                        copyTextToClipboard(context, "Trivokart App Link", CLOKART_APP_LINK)
+                        onStatusMessage("Trivokart app link copied!")
+                    },
+                    onOpenLink = { openClokartAppLink(context) },
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
             }
         }
     }
@@ -695,7 +1096,7 @@ private fun PromoPhotoCard(
 }
 
 @Composable
-private fun EmptySearchCard(query: String, onReset: () -> Unit) {
+private fun EmptySearchCard(query: String, onReset: () -> Unit, onAskAi: () -> Unit) {
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -717,13 +1118,24 @@ private fun EmptySearchCard(query: String, onReset: () -> Unit) {
                 style = MaterialTheme.typography.titleMedium
             )
             Text(
-                text = "Try searching shirt, saree, watch, goggles, fan, or sofa.",
+                text = "Try searching shirt, saree, watch, goggles, fan, or ask Trivokart AI.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(Modifier.height(10.dp))
-            TextButton(onClick = onReset) {
-                Text("Reset Search")
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TextButton(onClick = onReset) {
+                    Text("Reset Search")
+                }
+                Button(onClick = onAskAi, shape = RoundedCornerShape(12.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Ask Trivokart AI")
+                }
             }
         }
     }
@@ -753,7 +1165,7 @@ private fun EmptyInventoryHomeCard(
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "Clokart Storefront Ready",
+                text = "Trivokart Storefront Ready",
                 style = MaterialTheme.typography.titleLarge
             )
             Spacer(Modifier.height(6.dp))
@@ -785,3 +1197,66 @@ private fun EmptyInventoryHomeCard(
         }
     }
 }
+
+@Composable
+private fun PromoCouponHomeCard(
+    coupon: PromoCoupon,
+    isSelected: Boolean,
+    onApply: () -> Unit
+) {
+    Card(
+        onClick = onApply,
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected) MintContainer else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+        ),
+        border = if (isSelected) androidx.compose.foundation.BorderStroke(1.5.dp, MintSuccess) else null,
+        modifier = Modifier
+            .width(214.dp)
+            .testTag("home_coupon_${coupon.code}")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isSelected) MintSuccess else MaterialTheme.colorScheme.secondary
+                ) {
+                    Text(
+                        text = coupon.code,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                Text(
+                    text = if (isSelected) "Applied" else "Apply",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isSelected) MintSuccess else MaterialTheme.colorScheme.secondary
+                )
+            }
+            Text(
+                text = coupon.title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = coupon.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+

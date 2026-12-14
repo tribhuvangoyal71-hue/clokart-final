@@ -1,12 +1,16 @@
 package com.example.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,11 +31,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddShoppingCart
+import androidx.compose.material.icons.rounded.CardGiftcard
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -53,8 +66,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.model.CLOKART_APP_LINK
 import com.example.model.ClokartCatalog
+import com.example.model.FOUNDER_NAME
 import com.example.model.Product
+import com.example.ui.theme.IndigoBright
+import com.example.ui.theme.IndigoPrimary
 import java.io.ByteArrayOutputStream
 import java.text.NumberFormat
 import java.util.Locale
@@ -179,7 +197,9 @@ fun ClokartProductCard(
     product: Product,
     onClick: () -> Unit,
     onQuickAdd: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isWishlisted: Boolean = false,
+    onToggleWishlist: (() -> Unit)? = null
 ) {
     val category = remember(product.categoryId) { ClokartCatalog.categoryById(product.categoryId) }
     val interactionSource = remember { MutableInteractionSource() }
@@ -236,6 +256,31 @@ fun ClokartProductCard(
                         )
                     }
                 }
+                if (onToggleWishlist != null) {
+                    IconButton(
+                        onClick = onToggleWishlist,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(48.dp)
+                            .testTag("wishlist_toggle_${product.id}")
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                            shadowElevation = 2.dp,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isWishlisted) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = if (isWishlisted) "Remove ${product.name} from wishlist" else "Save ${product.name} to wishlist",
+                                    tint = if (isWishlisted) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
                 Surface(
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
                     shape = RoundedCornerShape(10.dp),
@@ -251,6 +296,39 @@ fun ClokartProductCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
+                }
+                if (product.stockCount in 1L..5L) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = "Only ${product.stockCount} left",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                } else if (product.stockCount <= 0L) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = "Sold out",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
                 }
             }
 
@@ -378,5 +456,308 @@ private fun guessSwatchColor(name: String): Color {
         "brown" in lower || "espresso" in lower || "walnut" in lower || "teak" in lower -> Color(0xFF78350F)
         "silver" in lower || "steel" in lower || "chrome" in lower || "grey" in lower -> Color(0xFF94A3B8)
         else -> Color(0xFF6366F1)
+    }
+}
+
+@Composable
+fun ClokartReferAndShareCard(
+    referralCode: String,
+    onShareWithFriends: () -> Unit,
+    onCopyCode: () -> Unit,
+    onCopyLink: () -> Unit,
+    onOpenLink: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column {
+            // Gradient Highlight Header
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(IndigoPrimary, IndigoBright)
+                        )
+                    )
+                    .padding(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color.White.copy(alpha = 0.2f),
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.CardGiftcard,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondary,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "REFER & EARN • ₹100 OFF",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Share with Friends & Referral Code",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Friends get ₹100 OFF on ₹499+ using your code",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.88f)
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Highlighted Personal Referral Code Box
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "YOUR REFERRAL CODE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = referralCode,
+                                style = MaterialTheme.typography.titleLarge.copy(letterSpacing = 1.6.sp),
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                        FilledTonalIconButton(
+                            onClick = onCopyCode,
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.secondary,
+                                contentColor = MaterialTheme.colorScheme.onSecondary
+                            ),
+                            modifier = Modifier.size(48.dp).testTag("copy_referral_code_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy referral code $referralCode"
+                            )
+                        }
+                    }
+                }
+
+                // Highlighted Clokart App Link Box
+                Surface(
+                    onClick = onOpenLink,
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("highlighted_app_link_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Link,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = "TRIVOKART OFFICIAL APP LINK",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = CLOKART_APP_LINK,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    textDecoration = TextDecoration.Underline
+                                ),
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = onCopyLink,
+                            modifier = Modifier.size(48.dp).testTag("copy_app_link_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy Trivokart app link",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+
+                // Primary Share Action
+                Button(
+                    onClick = onShareWithFriends,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("share_referral_friends_button")
+                ) {
+                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Share Link & Referral Code with Friends")
+                }
+            }
+        }
+    }
+}
+
+fun copyTextToClipboard(context: Context, label: String, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+}
+
+fun openClokartAppLink(context: Context) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(CLOKART_APP_LINK)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    try {
+        context.startActivity(intent)
+    } catch (_: Exception) {
+        copyTextToClipboard(context, "Trivokart App Link", CLOKART_APP_LINK)
+    }
+}
+
+fun shareClokartApp(context: Context, referralCode: String = "") {
+    val shareText = buildString {
+        appendLine("Shop smarter on Trivokart!")
+        appendLine("Explore Clothes, Watches, Electronics, Formal Wear, Goggles, Household, Picnic, Bedroom Lights, Kitchen & Stationary — curated by $FOUNDER_NAME.")
+        if (referralCode.isNotBlank()) {
+            appendLine()
+            appendLine("Use my Referral Code: $referralCode to get ₹100 OFF on orders ₹499+!")
+        }
+        appendLine("App Link: $CLOKART_APP_LINK")
+        append("Free delivery on ₹999+ • Cash on Delivery & Online UPI supported.")
+    }
+    launchShareChooser(
+        context = context,
+        subject = "Discover Trivokart Online Shopping",
+        body = shareText,
+        chooserTitle = "Share Trivokart with Friends"
+    )
+}
+
+fun shareClokartProduct(context: Context, product: Product, referralCode: String = "") {
+    val category = ClokartCatalog.categoryById(product.categoryId)
+    val mrpNote = if (product.originalPriceInr > product.priceInr) {
+        val off = (((product.originalPriceInr - product.priceInr) / product.originalPriceInr) * 100).toInt()
+        " (MRP ${formatInr(product.originalPriceInr)} • $off% OFF)"
+    } else ""
+    val shareText = buildString {
+        appendLine("${product.name} on Trivokart")
+        appendLine("Category: ${category.shortTitle} (${product.subCategory})")
+        appendLine("Price: ${formatInr(product.priceInr)}$mrpNote")
+        if (product.sizes.isNotEmpty()) {
+            appendLine("Sizes: ${product.sizes.joinToString(", ")}")
+        }
+        if (product.colors.isNotEmpty()) {
+            appendLine("Colors: ${product.colors.joinToString(", ")}")
+        }
+        if (product.description.isNotBlank()) {
+            appendLine()
+            appendLine(product.description.trim())
+        }
+        appendLine()
+        if (referralCode.isNotBlank()) {
+            appendLine("Use Referral Code: $referralCode for ₹100 OFF (₹499+)")
+        }
+        append("Download Trivokart: $CLOKART_APP_LINK")
+    }
+    launchShareChooser(
+        context = context,
+        subject = "${product.name} on Trivokart",
+        body = shareText,
+        chooserTitle = "Share ${product.name}"
+    )
+}
+
+private fun launchShareChooser(
+    context: Context,
+    subject: String,
+    body: String,
+    chooserTitle: String
+) {
+    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, subject)
+        putExtra(Intent.EXTRA_TEXT, body)
+    }
+    val chooser = Intent.createChooser(sendIntent, chooserTitle).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    try {
+        context.startActivity(chooser)
+    } catch (_: Exception) {
+        // Ignore if no share target is available on device
     }
 }

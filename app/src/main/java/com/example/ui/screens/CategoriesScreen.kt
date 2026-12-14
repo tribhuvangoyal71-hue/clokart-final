@@ -51,9 +51,11 @@ import com.example.ui.viewmodel.UiState
 fun CategoriesScreen(
     selectedCategoryId: String,
     productsState: UiState<List<Product>>,
+    wishlistIds: Set<String> = emptySet(),
     onSelectCategory: (String) -> Unit,
     onProductClick: (Product) -> Unit,
     onQuickAdd: (Product) -> Unit,
+    onToggleWishlist: (Product) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val activeCategory = remember(selectedCategoryId) {
@@ -77,7 +79,7 @@ fun CategoriesScreen(
         ) {
             Column(modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)) {
                 Text(
-                    text = "All 10 Clokart Categories",
+                    text = "All 10 Trivokart Categories",
                     style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
@@ -263,7 +265,9 @@ fun CategoriesScreen(
                                             product = product,
                                             onClick = { onProductClick(product) },
                                             onQuickAdd = { onQuickAdd(product) },
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.weight(1f),
+                                            isWishlisted = product.id in wishlistIds,
+                                            onToggleWishlist = { onToggleWishlist(product) }
                                         )
                                     }
                                     if (pair.size == 1) Spacer(Modifier.weight(1f))

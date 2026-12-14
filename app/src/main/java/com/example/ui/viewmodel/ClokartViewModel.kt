@@ -6,12 +6,15 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.ClokartRepository
 import com.example.model.AdminSecurityConfig
 import com.example.model.CartItem
+import com.example.model.ClokartPromotions
 import com.example.model.FOUNDER_EMAIL
 import com.example.model.Order
 import com.example.model.OrderLineItem
+import com.example.model.OrderReturnType
 import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
 import com.example.model.Product
+import com.example.model.StorePaymentSettings
 import com.example.model.UserProfile
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -47,6 +50,9 @@ class ClokartViewModel(
     val isFounderAccount: Boolean =
         isEmailVerified && currentUserEmail.trim().equals(FOUNDER_EMAIL, ignoreCase = true)
 
+    val personalReferralCode: String =
+        ClokartPromotions.buildPersonalReferralCode(currentUserName, currentUserId)
+
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
@@ -71,9 +77,15 @@ class ClokartViewModel(
     private val _lastPlacedOrderId = MutableStateFlow<String?>(null)
     val lastPlacedOrderId: StateFlow<String?> = _lastPlacedOrderId.asStateFlow()
 
+    private val _appliedCouponCode = MutableStateFlow("")
+    val appliedCouponCode: StateFlow<String> = _appliedCouponCode.asStateFlow()
+
+    private val _recentlyViewedIds = MutableStateFlow<List<String>>(emptyList())
+    val recentlyViewedIds: StateFlow<List<String>> = _recentlyViewedIds.asStateFlow()
+
     val productsState: StateFlow<UiState<List<Product>>> =
         repository.observeActiveProducts()
-            .asUiState("Failed to load Clokart products")
+            .asUiState("Failed to load Trivokart products")
 
     val userProfileState: StateFlow<UiState<UserProfile?>> =
         repository.observeUserProfile(currentUserId)
@@ -83,9 +95,27 @@ class ClokartViewModel(
         repository.observeCart(currentUserId)
             .asUiState("Failed to load shopping cart")
 
+    val wishlistIds: StateFlow<Set<String>> =
+        repository.observeWishlistIds(currentUserId)
+            .catch { emit(emptySet()) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptySet()
+            )
+
     val customerOrdersState: StateFlow<UiState<List<Order>>> =
         repository.observeCustomerOrders(currentUserId)
             .asUiState("Failed to load your orders")
+
+    val merchantUpiSettings: StateFlow<StorePaymentSettings?> =
+        repository.observeMerchantUpiSettings()
+            .catch { emit(null) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = null
+            )
 
     val adminProductsState: StateFlow<UiState<List<Product>>> =
         _ceoVaultUnlocked
@@ -133,8 +163,60 @@ class ClokartViewModel(
         _statusBanner.value = null
     }
 
+    fun showStatusMessage(message: String) {
+        _statusBanner.value = message
+    }
+
     fun clearLastPlacedOrder() {
         _lastPlacedOrderId.value = null
+    }
+
+    fun markProductViewed(productId: String) {
+        if (productId.isBlank()) return
+        val updated = (listOf(productId) + _recentlyViewedIds.value.filterNot { it == productId }).take(10)
+        _recentlyViewedIds.value = updated
+    }
+
+    fun toggleWishlist(product: Product) {
+        val currentlySaved = product.id in wishlistIds.value
+        viewModelScope.launch {
+            repository.toggleWishlist(currentUserId, product.id, currentlySaved)
+                .onSuccess { saved ->
+                    _statusBanner.value = if (saved) {
+                        "Saved ${product.name} to Wishlist"
+                    } else {
+                        "Removed ${product.name} from Wishlist"
+                    }
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.message ?: "Could not update wishlist"
+                }
+        }
+    }
+
+    fun applyCoupon(rawCode: String, subtotalInr: Double) {
+        val clean = rawCode.trim().uppercase()
+        if (clean.isBlank()) {
+            _appliedCouponCode.value = ""
+            return
+        }
+        if (subtotalInr <= 0.0) {
+            _appliedCouponCode.value = clean
+            _statusBanner.value = "Coupon $clean selected! Add items to enjoy the discount."
+            return
+        }
+        val pricing = ClokartPromotions.calculatePricing(subtotalInr, clean)
+        if (pricing.appliedCouponCode.isNotBlank()) {
+            _appliedCouponCode.value = pricing.appliedCouponCode
+        }
+        if (pricing.couponMessage.isNotBlank()) {
+            _statusBanner.value = pricing.couponMessage
+        }
+    }
+
+    fun clearCoupon() {
+        _appliedCouponCode.value = ""
+        _statusBanner.value = "Coupon removed"
     }
 
     fun loadAdminSecurityConfig() {
@@ -187,7 +269,7 @@ class ClokartViewModel(
 
     fun unlockCeoVault(enteredEmail: String, enteredPassword: String) {
         if (!isFounderAccount) {
-            _statusBanner.value = "Access denied: signed-in Google account is not the Clokart Founder."
+            _statusBanner.value = "Access denied: signed-in Google account is not the Trivokart Founder."
             return
         }
         val cfg = _adminSecurityConfig.value
@@ -279,6 +361,8 @@ class ClokartViewModel(
         cartItems: List<CartItem>,
         paymentMethod: PaymentMethod,
         onlineChannel: String,
+        upiTxnRef: String = "",
+        upiPaidDirectly: Boolean = false,
         onOrderCreated: (String) -> Unit
     ) {
         if (cartItems.isEmpty()) {
@@ -300,11 +384,20 @@ class ClokartViewModel(
             )
 
             val subtotal = cartItems.sumOf { it.priceInr * it.quantity }
-            val deliveryFee = if (subtotal >= 999.0) 0.0 else 49.0
-            val total = subtotal + deliveryFee
+            val pricing = ClokartPromotions.calculatePricing(subtotal, _appliedCouponCode.value)
             val isOnline = paymentMethod == PaymentMethod.ONLINE
+            val cleanUtr = upiTxnRef.trim().take(80)
+            val paymentStatus = when {
+                !isOnline -> "PENDING_COD"
+                upiPaidDirectly -> "PAID"
+                else -> "UPI_VERIFY_PENDING"
+            }
             val paymentRef = if (isOnline) {
-                "CLK-${onlineChannel.uppercase().take(4)}-${UUID.randomUUID().toString().take(6).uppercase()}"
+                if (cleanUtr.isNotBlank()) {
+                    "UTR-$cleanUtr"
+                } else {
+                    "TRV-${onlineChannel.uppercase().take(4)}-${UUID.randomUUID().toString().take(6).uppercase()}"
+                }
             } else {
                 "COD-PAY-ON-DELIVERY"
             }
@@ -315,13 +408,20 @@ class ClokartViewModel(
                 customerPhone = profile.phone.trim(),
                 shippingAddress = profile.formattedAddress(),
                 paymentMethod = paymentMethod.name,
-                paymentStatus = if (isOnline) "PAID" else "PENDING_COD",
+                paymentStatus = paymentStatus,
                 paymentRef = paymentRef,
-                subtotalInr = subtotal,
-                deliveryFeeInr = deliveryFee,
-                totalInr = total,
+                upiTxnRef = cleanUtr,
+                subtotalInr = pricing.subtotalInr,
+                deliveryFeeInr = pricing.deliveryFeeInr,
+                discountInr = pricing.discountInr,
+                couponCode = pricing.appliedCouponCode,
+                totalInr = pricing.totalInr,
                 status = OrderStatus.PLACED.name,
-                trackingNote = "Order placed! Waiting for Clokart warehouse packing.",
+                trackingNote = if (paymentStatus == "UPI_VERIFY_PENDING") {
+                    "Order placed! UPI payment reference submitted for CEO verification."
+                } else {
+                    "Order placed! Waiting for Trivokart warehouse packing."
+                },
                 items = cartItems.take(30).map {
                     OrderLineItem(
                         productId = it.productId,
@@ -337,8 +437,9 @@ class ClokartViewModel(
 
             repository.placeOrder(currentUserId, order, cartItems.map { it.id })
                 .onSuccess { orderId ->
+                    _appliedCouponCode.value = ""
                     _lastPlacedOrderId.value = orderId
-                    _statusBanner.value = "Order placed successfully!"
+                    _statusBanner.value = "Order placed & stock reserved!"
                     onOrderCreated(orderId)
                 }
                 .onFailure { err ->
@@ -358,13 +459,27 @@ class ClokartViewModel(
         }
     }
 
+    fun requestReturnOrReplacement(orderId: String, returnType: OrderReturnType, reason: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.requestOrderReturnOrReplacement(orderId, returnType, reason)
+                .onSuccess {
+                    _statusBanner.value = "${returnType.label} request submitted to CEO Tribhuvan Goyal!"
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.message ?: "Could not submit return/replacement request"
+                }
+            _isBusy.value = false
+        }
+    }
+
     fun adminSaveProduct(product: Product, onSaved: () -> Unit = {}) {
         viewModelScope.launch {
             _isBusy.value = true
             repository.saveProduct(product)
                 .onSuccess {
                     _statusBanner.value = if (product.id.isBlank()) {
-                        "Product added to Clokart inventory!"
+                        "Product added to Trivokart inventory!"
                     } else {
                         "Product updated!"
                     }
@@ -412,6 +527,82 @@ class ClokartViewModel(
             repository.updateOrderStatus(order.id, newStatus, note, updatedPayment)
                 .onSuccess { _statusBanner.value = "Order updated to ${newStatus.label}" }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Failed to update order status" }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminConfirmUpiPayment(order: Order) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateOrderStatus(
+                orderId = order.id,
+                newStatus = OrderStatus.fromRaw(order.status),
+                trackingNote = "UPI payment verified by CEO • ${order.trackingNote}".take(250),
+                paymentStatus = "PAID"
+            )
+                .onSuccess { _statusBanner.value = "UPI payment confirmed as PAID!" }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to verify UPI payment" }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminHandleReturn(order: Order, action: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            when (action) {
+                "APPROVE" -> {
+                    repository.updateOrderStatus(
+                        orderId = order.id,
+                        newStatus = OrderStatus.RETURN_APPROVED,
+                        trackingNote = "Return/Replacement approved by CEO. Pickup scheduled."
+                    )
+                        .onSuccess { _statusBanner.value = "Approved & pickup scheduled" }
+                        .onFailure { err -> _statusBanner.value = err.message ?: "Update failed" }
+                }
+                "COMPLETE_RESTOCK" -> {
+                    val note = if (order.returnType == OrderReturnType.REPLACEMENT.name) {
+                        "Replacement delivered & original item restocked"
+                    } else {
+                        "Return picked up, stock restored & refund settled"
+                    }
+                    repository.completeReturnAndRestock(order, note)
+                        .onSuccess { _statusBanner.value = "Return/Replacement settled & stock restored!" }
+                        .onFailure { err -> _statusBanner.value = err.message ?: "Restock failed" }
+                }
+                "REJECT" -> {
+                    repository.updateOrderStatus(
+                        orderId = order.id,
+                        newStatus = OrderStatus.RETURN_REJECTED,
+                        trackingNote = "Return/Replacement request reviewed and declined by Trivokart support."
+                    )
+                        .onSuccess { _statusBanner.value = "Request marked declined" }
+                        .onFailure { err -> _statusBanner.value = err.message ?: "Update failed" }
+                }
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminRestockCancelledOrder(order: Order) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.adminCancelAndRestockOrder(order)
+                .onSuccess { _statusBanner.value = "Cancelled items added back to stock!" }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Could not restock items" }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminSaveMerchantUpiSettings(upiId: String, payeeName: String, merchantNote: String) {
+        if (!isFounderAccount) {
+            _statusBanner.value = "Only Founder Tribhuvan Goyal can configure UPI ID."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.saveMerchantUpiSettings(upiId, payeeName, merchantNote)
+                .onSuccess { _statusBanner.value = "Official Trivokart UPI ID saved live!" }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to save UPI ID" }
             _isBusy.value = false
         }
     }

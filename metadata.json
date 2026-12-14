@@ -1,6 +1,6 @@
 {
-  "name": "Clokart",
-  "description": "Clokart online shopping marketplace founded by Tribhuvan Goyal featuring multi-category shopping, cart, checkout, order tracking, and CEO inventory management.",
+  "name": "Trivokart",
+  "description": "Trivokart online shopping marketplace founded by Tribhuvan Goyal featuring multi-category shopping, cart, checkout, order tracking, and CEO inventory management.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

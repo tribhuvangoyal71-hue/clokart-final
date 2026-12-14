@@ -86,12 +86,22 @@ service cloud.firestore {
              data.customerPhone is string && data.customerPhone.size() >= 5 && data.customerPhone.size() <= 20 &&
              data.shippingAddress is string && data.shippingAddress.size() >= 5 && data.shippingAddress.size() <= 400 &&
              data.paymentMethod in ['ONLINE', 'COD'] &&
-             data.paymentStatus in ['PAID', 'PENDING_COD'] &&
+             data.paymentStatus in ['PAID', 'PENDING_COD', 'UPI_VERIFY_PENDING', 'REFUNDED'] &&
              data.paymentRef is string && data.paymentRef.size() <= 80 &&
+             (!('upiTxnRef' in data) || (data.upiTxnRef is string && data.upiTxnRef.size() <= 80)) &&
              data.subtotalInr is number && data.subtotalInr > 0 && data.subtotalInr <= 100000000 &&
              data.deliveryFeeInr is number && data.deliveryFeeInr >= 0 && data.deliveryFeeInr <= 10000 &&
+             (!('discountInr' in data) || (data.discountInr is number && data.discountInr >= 0 && data.discountInr <= data.subtotalInr * 0.5 && data.discountInr <= 5000)) &&
+             (!('couponCode' in data) || (data.couponCode is string && data.couponCode.size() <= 30)) &&
              data.totalInr is number && data.totalInr > 0 && data.totalInr <= 100000000 &&
-             data.status in ['PLACED', 'PACKING', 'SHIPPED', 'DELIVERED', 'CANCELLED'] &&
+             data.status in [
+               'PLACED', 'PACKING', 'SHIPPED', 'DELIVERED',
+               'RETURN_REQUESTED', 'REPLACEMENT_REQUESTED',
+               'RETURN_APPROVED', 'RETURN_COMPLETED', 'RETURN_REJECTED',
+               'CANCELLED'
+             ] &&
+             (!('returnType' in data) || data.returnType in ['', 'RETURN', 'REPLACEMENT']) &&
+             (!('returnReason' in data) || (data.returnReason is string && data.returnReason.size() <= 300)) &&
              data.trackingNote is string && data.trackingNote.size() <= 250 &&
              data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && data.items[0] is map;
     }
@@ -103,7 +113,18 @@ service cloud.firestore {
              data.updatedBy is string && data.updatedBy == request.auth.uid;
     }
 
-    // Storefront Products: readable when active (or by admin), writable ONLY by CEO/Admin
+    function isValidPaymentSettings(data) {
+      return data.upiId is string &&
+             data.upiId.size() >= 5 &&
+             data.upiId.size() <= 100 &&
+             data.upiId.matches('^[a-zA-Z0-9.\\-_]+@[a-zA-Z0-9]+$') &&
+             data.payeeName is string && data.payeeName.size() >= 2 && data.payeeName.size() <= 80 &&
+             data.merchantNote is string && data.merchantNote.size() <= 120 &&
+             data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    // Storefront Products: readable when active (or by admin);
+    // CEO manages full catalog; authenticated customers can atomically decrement stockCount during checkout
     match /products/{productId} {
       allow get: if isSignedIn() && isValidId(productId) && (existing().active == true || isAdmin());
       allow list: if isSignedIn() && (existing().active == true || isBootstrappedAdmin());
@@ -134,13 +155,24 @@ service cloud.firestore {
                        incoming().createdBy == existing().createdBy &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'name', 'description', 'categoryId', 'subCategory',
-                         'priceInr', 'originalPriceInr', 'sizes', 'colors',
-                         'designs', 'stockCount', 'active', 'featured',
-                         'imageKey', 'imageBase64', 'updatedAt'
-                       ]) &&
-                       isAdmin();
+                       (
+                         (
+                           isAdmin() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'description', 'categoryId', 'subCategory',
+                             'priceInr', 'originalPriceInr', 'sizes', 'colors',
+                             'designs', 'stockCount', 'active', 'featured',
+                             'imageKey', 'imageBase64', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           existing().active == true &&
+                           incoming().stockCount is int &&
+                           incoming().stockCount >= 0 &&
+                           incoming().stockCount < existing().stockCount &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['stockCount', 'updatedAt'])
+                         )
+                       );
 
       allow delete: if isSignedIn() && isValidId(productId) && isAdmin();
     }
@@ -216,9 +248,29 @@ service cloud.firestore {
 
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(cartItemId);
       }
+
+      // Customer Saved Wishlist subcollection
+      match /wishlist/{productId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(productId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(productId) &&
+                         incoming().productId is string &&
+                         incoming().productId == productId &&
+                         incoming().keys().hasAll(['productId', 'createdAt']) &&
+                         incoming().keys().hasOnly(['productId', 'createdAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+
+        allow update: if false;
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(productId);
+      }
     }
 
-    // Orders: Customers read/create their own; CEO/Admin can manage status (Packing, Shipped, Delivered)
+    // Orders: Customers create PLACED orders, cancel before packing, and request return/replacement on DELIVERED orders;
+    // CEO/Admin manages fulfilment, UPI verification, and return/replacement resolution
     match /orders/{orderId} {
       allow get: if isSignedIn() && isValidId(orderId) && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isBootstrappedAdmin());
@@ -236,9 +288,9 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'userId', 'customerName', 'customerPhone', 'shippingAddress',
-                         'paymentMethod', 'paymentStatus', 'paymentRef',
-                         'subtotalInr', 'deliveryFeeInr', 'totalInr',
-                         'status', 'trackingNote', 'items', 'createdAt', 'updatedAt'
+                         'paymentMethod', 'paymentStatus', 'paymentRef', 'upiTxnRef',
+                         'subtotalInr', 'deliveryFeeInr', 'discountInr', 'couponCode', 'totalInr',
+                         'status', 'returnType', 'returnReason', 'trackingNote', 'items', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
@@ -252,8 +304,28 @@ service cloud.firestore {
                        incoming().totalInr == existing().totalInr &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        (
-                         (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'trackingNote', 'updatedAt'])) ||
-                         (existing().userId == request.auth.uid && existing().status == 'PLACED' && incoming().status == 'CANCELLED' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'trackingNote', 'updatedAt']))
+                         (
+                           isAdmin() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'trackingNote', 'updatedAt'])
+                         ) ||
+                         (
+                           existing().userId == request.auth.uid &&
+                           existing().status == 'PLACED' &&
+                           incoming().status == 'CANCELLED' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'trackingNote', 'updatedAt'])
+                         ) ||
+                         (
+                           existing().userId == request.auth.uid &&
+                           existing().status == 'DELIVERED' &&
+                           incoming().status in ['RETURN_REQUESTED', 'REPLACEMENT_REQUESTED'] &&
+                           incoming().returnType in ['RETURN', 'REPLACEMENT'] &&
+                           incoming().returnReason is string &&
+                           incoming().returnReason.size() >= 3 &&
+                           incoming().returnReason.size() <= 300 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'returnType', 'returnReason', 'trackingNote', 'updatedAt'
+                           ])
+                         )
                        );
 
       allow delete: if false;
@@ -280,6 +352,31 @@ service cloud.firestore {
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['ceoEmail', 'saltHex', 'passwordHashHex', 'updatedBy', 'updatedAt']) &&
                        isAdmin();
+
+      allow delete: if false;
+    }
+
+    // Storewide Merchant UPI Settings (readable by signed-in shoppers at checkout; writable ONLY by CEO/Admin)
+    match /store_settings/{settingId} {
+      allow get: if isSignedIn() && settingId == 'upi_merchant';
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       settingId == 'upi_merchant' &&
+                       isAdmin() &&
+                       isValidPaymentSettings(incoming()) &&
+                       incoming().keys().hasAll(['upiId', 'payeeName', 'merchantNote', 'updatedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['upiId', 'payeeName', 'merchantNote', 'updatedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isSignedIn() &&
+                       settingId == 'upi_merchant' &&
+                       isAdmin() &&
+                       isValidPaymentSettings(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['upiId', 'payeeName', 'merchantNote', 'updatedBy', 'updatedAt']);
 
       allow delete: if false;
     }

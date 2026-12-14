@@ -1,4 +1,4 @@
-name: Build Clokart APK
+name: Build Trivokart APK
 
 on:
   push:
@@ -7,6 +7,8 @@ on:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -52,7 +54,7 @@ jobs:
             keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Build Clokart Debug APK
+      - name: Build Trivokart Debug APK
         run: |
           chmod +x ./gradlew
           set -o pipefail
@@ -67,10 +69,23 @@ jobs:
           tail -n 50 build.log >> "$GITHUB_STEP_SUMMARY" || true
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload Clokart APK
+      - name: Upload Trivokart APK
         uses: actions/upload-artifact@v4
         with:
-          name: clokart-apk
+          name: trivokart-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish Free Direct Download APK Release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk Trivokart.apk
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest Trivokart.apk --clobber
+          else
+            gh release create latest Trivokart.apk --title "Trivokart App (Latest)" --notes "Official free Trivokart Android APK"
+          fi
+

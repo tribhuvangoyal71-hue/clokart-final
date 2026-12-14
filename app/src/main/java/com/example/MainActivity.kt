@@ -62,6 +62,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.auth.AuthScreen
 import com.example.data.ClokartRepository
+import com.example.ui.screens.AiAssistantScreen
 import com.example.ui.screens.CartScreen
 import com.example.ui.screens.CategoriesScreen
 import com.example.ui.screens.CeoAdminScreen
@@ -71,6 +72,7 @@ import com.example.ui.screens.OrdersScreen
 import com.example.ui.screens.ProductDetailScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.theme.ClokartTheme
+import com.example.ui.viewmodel.AiShoppingViewModel
 import com.example.ui.viewmodel.ClokartViewModel
 import com.example.ui.viewmodel.UiState
 import com.google.firebase.Firebase
@@ -88,6 +90,7 @@ object ClokartRoutes {
     const val CHECKOUT = "checkout"
     const val PROFILE = "profile"
     const val CEO_ADMIN = "ceo_admin"
+    const val AI_ASSISTANT = "ai_assistant"
 
     fun productDetail(productId: String) = "product_detail/$productId"
 }
@@ -109,6 +112,7 @@ private val bottomTabs = listOf(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             ClokartTheme {
@@ -163,6 +167,7 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
             }
         }
     )
+    val aiViewModel: AiShoppingViewModel = viewModel(key = "ai_${user.uid}")
 
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -174,6 +179,9 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
     val customerOrdersState by viewModel.customerOrdersState.collectAsStateWithLifecycle()
     val adminProductsState by viewModel.adminProductsState.collectAsStateWithLifecycle()
     val adminOrdersState by viewModel.adminOrdersState.collectAsStateWithLifecycle()
+    val merchantUpiSettings by viewModel.merchantUpiSettings.collectAsStateWithLifecycle()
+    val aiMessages by aiViewModel.messages.collectAsStateWithLifecycle()
+    val aiUiState by aiViewModel.uiState.collectAsStateWithLifecycle()
 
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val selectedCategoryId by viewModel.selectedCategoryId.collectAsStateWithLifecycle()
@@ -182,6 +190,9 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
     val adminSecurityConfig by viewModel.adminSecurityConfig.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
+    val wishlistIds by viewModel.wishlistIds.collectAsStateWithLifecycle()
+    val recentlyViewedIds by viewModel.recentlyViewedIds.collectAsStateWithLifecycle()
+    val appliedCouponCode by viewModel.appliedCouponCode.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(statusBanner) {
@@ -194,7 +205,11 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
 
     val cartItems = (cartState as? UiState.Success)?.data ?: emptyList()
     val cartCount = cartItems.sumOf { it.quantity }.toInt()
+    val cartSubtotal = remember(cartItems) { cartItems.sumOf { it.priceInr * it.quantity } }
     val allProducts = (productsState as? UiState.Success)?.data ?: emptyList()
+    val recentlyViewedProducts = remember(recentlyViewedIds, allProducts) {
+        recentlyViewedIds.mapNotNull { id -> allProducts.firstOrNull { it.id == id } }
+    }
     val userProfile = (userProfileState as? UiState.Success)?.data
 
     val showPrimaryTabs = currentRoute in setOf(
@@ -309,6 +324,10 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             cartCount = cartCount,
                             isFounder = viewModel.isFounderAccount,
                             isBusy = isBusy,
+                            wishlistIds = wishlistIds,
+                            recentlyViewedProducts = recentlyViewedProducts,
+                            appliedCouponCode = appliedCouponCode,
+                            personalReferralCode = viewModel.personalReferralCode,
                             onSearchChange = viewModel::updateSearchQuery,
                             onProfileClick = { navController.navigate(ClokartRoutes.PROFILE) },
                             onCartClick = { navController.navigate(ClokartRoutes.CART) },
@@ -328,7 +347,11 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                                     selectedDesign = product.designs.firstOrNull() ?: "Classic"
                                 )
                             },
+                            onToggleWishlist = viewModel::toggleWishlist,
+                            onApplyCoupon = { code -> viewModel.applyCoupon(code, cartSubtotal) },
+                            onStatusMessage = viewModel::showStatusMessage,
                             onOpenCeoPortal = { navController.navigate(ClokartRoutes.CEO_ADMIN) },
+                            onOpenAiAssistant = { navController.navigate(ClokartRoutes.AI_ASSISTANT) },
                             onSeedCatalog = viewModel::adminSeedStarterCatalog
                         )
                     }
@@ -337,6 +360,7 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                         CategoriesScreen(
                             selectedCategoryId = selectedCategoryId,
                             productsState = productsState,
+                            wishlistIds = wishlistIds,
                             onSelectCategory = viewModel::selectCategory,
                             onProductClick = { product ->
                                 navController.navigate(ClokartRoutes.productDetail(product.id))
@@ -349,7 +373,8 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                                     selectedColor = product.colors.firstOrNull() ?: "Default",
                                     selectedDesign = product.designs.firstOrNull() ?: "Classic"
                                 )
-                            }
+                            },
+                            onToggleWishlist = viewModel::toggleWishlist
                         )
                     }
 
@@ -358,11 +383,21 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                         arguments = listOf(navArgument("productId") { type = NavType.StringType })
                     ) { entry ->
                         val productId = entry.arguments?.getString("productId") ?: ""
+                        LaunchedEffect(productId) {
+                            if (productId.isNotBlank()) {
+                                viewModel.markProductViewed(productId)
+                            }
+                        }
                         val product = allProducts.firstOrNull { it.id == productId }
                         ProductDetailScreen(
                             product = product,
                             isBusy = isBusy,
+                            isWishlisted = product != null && product.id in wishlistIds,
+                            personalReferralCode = viewModel.personalReferralCode,
                             onBack = { navController.popBackStack() },
+                            onToggleWishlist = {
+                                if (product != null) viewModel.toggleWishlist(product)
+                            },
                             onAddToCart = { prod, qty, size, color, design ->
                                 viewModel.addToCart(prod, qty, size, color, design)
                             },
@@ -381,8 +416,11 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                         CartScreen(
                             cartState = cartState,
                             productImagesById = imageMap,
+                            appliedCouponCode = appliedCouponCode,
                             onUpdateQuantity = viewModel::updateCartQuantity,
                             onRemoveItem = viewModel::removeCartItem,
+                            onApplyCoupon = viewModel::applyCoupon,
+                            onClearCoupon = viewModel::clearCoupon,
                             onProceedToCheckout = { navController.navigate(ClokartRoutes.CHECKOUT) },
                             onExploreCatalog = { navController.navigate(ClokartRoutes.CATEGORIES) }
                         )
@@ -396,9 +434,18 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             currentUserEmail = viewModel.currentUserEmail,
                             currentUserName = viewModel.currentUserName,
                             isBusy = isBusy,
+                            appliedCouponCode = appliedCouponCode,
+                            merchantUpiSettings = merchantUpiSettings,
                             onBack = { navController.popBackStack() },
-                            onPlaceOrder = { profile, method, channel ->
-                                viewModel.placeOrder(profile, cartItems, method, channel) {
+                            onPlaceOrder = { profile, method, channel, utr, upiSuccess ->
+                                viewModel.placeOrder(
+                                    profile = profile,
+                                    cartItems = cartItems,
+                                    paymentMethod = method,
+                                    onlineChannel = channel,
+                                    upiTxnRef = utr,
+                                    upiPaidDirectly = upiSuccess
+                                ) {
                                     navController.navigate(ClokartRoutes.ORDERS) {
                                         popUpTo(ClokartRoutes.HOME)
                                     }
@@ -412,6 +459,7 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             ordersState = customerOrdersState,
                             isBusy = isBusy,
                             onCancelOrder = viewModel::cancelOrder,
+                            onRequestReturn = viewModel::requestReturnOrReplacement,
                             onExploreCatalog = { navController.navigate(ClokartRoutes.CATEGORIES) }
                         )
                     }
@@ -424,8 +472,10 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             isFounder = viewModel.isFounderAccount,
                             profileState = userProfileState,
                             isBusy = isBusy,
+                            personalReferralCode = viewModel.personalReferralCode,
                             onBack = { navController.popBackStack() },
                             onSaveProfile = { profile -> viewModel.saveCustomerProfile(profile) },
+                            onStatusMessage = viewModel::showStatusMessage,
                             onOpenCeoPortal = { navController.navigate(ClokartRoutes.CEO_ADMIN) }
                         )
                     }
@@ -439,6 +489,7 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             adminSecurityConfig = adminSecurityConfig,
                             adminProductsState = adminProductsState,
                             adminOrdersState = adminOrdersState,
+                            merchantUpiSettings = merchantUpiSettings,
                             isBusy = isBusy,
                             onBack = { navController.popBackStack() },
                             onLoadConfig = viewModel::loadAdminSecurityConfig,
@@ -448,7 +499,28 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             onSaveProduct = viewModel::adminSaveProduct,
                             onDeleteProduct = viewModel::adminDeleteProduct,
                             onSeedCatalog = viewModel::adminSeedStarterCatalog,
-                            onUpdateOrderStatus = viewModel::adminUpdateOrderStatus
+                            onUpdateOrderStatus = viewModel::adminUpdateOrderStatus,
+                            onSaveMerchantUpi = viewModel::adminSaveMerchantUpiSettings,
+                            onConfirmUpiPayment = viewModel::adminConfirmUpiPayment,
+                            onHandleReturn = viewModel::adminHandleReturn,
+                            onRestockCancelledOrder = viewModel::adminRestockCancelledOrder
+                        )
+                    }
+
+                    composable(ClokartRoutes.AI_ASSISTANT) {
+                        AiAssistantScreen(
+                            messages = aiMessages,
+                            uiState = aiUiState,
+                            liveProducts = allProducts,
+                            onBack = { navController.popBackStack() },
+                            onSendMessage = { query ->
+                                aiViewModel.sendMessage(query, allProducts)
+                            },
+                            onClearChat = aiViewModel::clearChat,
+                            onProductClick = { product ->
+                                navController.navigate(ClokartRoutes.productDetail(product.id))
+                            },
+                            onStatusMessage = viewModel::showStatusMessage
                         )
                     }
                 }

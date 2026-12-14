@@ -7,7 +7,7 @@
       "properties": {
         "name": { "type": "string", "description": "Product display name" },
         "description": { "type": "string", "description": "Product description" },
-        "categoryId": { "type": "string", "description": "Category identifier among the 10 Clokart categories" },
+        "categoryId": { "type": "string", "description": "Category identifier among the 10 Trivokart categories" },
         "subCategory": { "type": "string", "description": "Subcategory label" },
         "priceInr": { "type": "number", "description": "Selling price set by CEO" },
         "originalPriceInr": { "type": "number", "description": "MRP / original price" },
@@ -104,7 +104,7 @@
     },
     "Order": {
       "title": "Order",
-      "description": "Customer order with tracking status managed by CEO",
+      "description": "Customer order with live UPI/COD, tracking, and return/replacement lifecycle",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "Customer Firebase Auth UID" },
@@ -112,12 +112,31 @@
         "customerPhone": { "type": "string", "description": "Recipient phone" },
         "shippingAddress": { "type": "string", "description": "Full formatted delivery address" },
         "paymentMethod": { "type": "string", "enum": ["ONLINE", "COD"] },
-        "paymentStatus": { "type": "string", "enum": ["PAID", "PENDING_COD"] },
+        "paymentStatus": { "type": "string", "enum": ["PAID", "PENDING_COD", "UPI_VERIFY_PENDING", "REFUNDED"] },
         "paymentRef": { "type": "string", "description": "Payment reference code" },
+        "upiTxnRef": { "type": "string", "description": "Optional customer UPI UTR or app transaction ID" },
         "subtotalInr": { "type": "number", "description": "Items subtotal" },
         "deliveryFeeInr": { "type": "number", "description": "Delivery fee" },
+        "discountInr": { "type": "number", "description": "Optional coupon discount applied" },
+        "couponCode": { "type": "string", "description": "Optional promo coupon code applied" },
         "totalInr": { "type": "number", "description": "Final order total" },
-        "status": { "type": "string", "enum": ["PLACED", "PACKING", "SHIPPED", "DELIVERED", "CANCELLED"] },
+        "status": {
+          "type": "string",
+          "enum": [
+            "PLACED",
+            "PACKING",
+            "SHIPPED",
+            "DELIVERED",
+            "RETURN_REQUESTED",
+            "REPLACEMENT_REQUESTED",
+            "RETURN_APPROVED",
+            "RETURN_COMPLETED",
+            "RETURN_REJECTED",
+            "CANCELLED"
+          ]
+        },
+        "returnType": { "type": "string", "enum": ["", "RETURN", "REPLACEMENT"], "description": "Return or replacement choice" },
+        "returnReason": { "type": "string", "description": "Reason provided by customer for return or replacement" },
         "trackingNote": { "type": "string", "description": "Order status note" },
         "items": { "type": "array", "description": "Bounded list of ordered line items" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
@@ -161,12 +180,43 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "StorePaymentSettings": {
+      "title": "StorePaymentSettings",
+      "description": "Merchant UPI configuration controlled by Founder/CEO and read at checkout",
+      "type": "object",
+      "properties": {
+        "upiId": { "type": "string", "description": "Merchant UPI VPA e.g. name@upi" },
+        "payeeName": { "type": "string", "description": "Merchant display name for UPI app" },
+        "merchantNote": { "type": "string", "description": "Optional checkout payment note" },
+        "updatedBy": { "type": "string", "description": "Admin UID" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": [
+        "upiId",
+        "payeeName",
+        "merchantNote",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WishlistItem": {
+      "title": "WishlistItem",
+      "description": "Product saved to a customer's favorites wishlist",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "description": "Saved product document ID" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" }
+      },
+      "required": ["productId", "createdAt"]
     }
   },
   "firestore": {
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
-      "description": "Clokart product inventory controlled by Founder/CEO"
+      "description": "Trivokart product inventory controlled by Founder/CEO with atomic stock decrement on checkout"
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
@@ -176,13 +226,21 @@
       "schema": { "$ref": "#/entities/CartItem" },
       "description": "Customer shopping cart items"
     },
+    "/users/{userId}/wishlist/{productId}": {
+      "schema": { "$ref": "#/entities/WishlistItem" },
+      "description": "Customer saved wishlist product references"
+    },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
-      "description": "Customer orders with packing, shipping, and delivery tracking"
+      "description": "Customer orders with UPI verification, tracking, and return/replacement lifecycle"
     },
     "/admin_config/{configId}": {
       "schema": { "$ref": "#/entities/AdminSecurityConfig" },
       "description": "CEO security vault configuration"
+    },
+    "/store_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StorePaymentSettings" },
+      "description": "Storewide merchant UPI configuration set by Founder/CEO"
     }
   }
 }

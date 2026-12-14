@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Clokart"
+rootProject.name = "Trivokart"
 
 include(":app")
