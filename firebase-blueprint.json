@@ -1,0 +1,188 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Storefront product managed by Founder/CEO Admin",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Product display name" },
+        "description": { "type": "string", "description": "Product description" },
+        "categoryId": { "type": "string", "description": "Category identifier among the 10 Clokart categories" },
+        "subCategory": { "type": "string", "description": "Subcategory label" },
+        "priceInr": { "type": "number", "description": "Selling price set by CEO" },
+        "originalPriceInr": { "type": "number", "description": "MRP / original price" },
+        "sizes": { "type": "array", "description": "Available sizes" },
+        "colors": { "type": "array", "description": "Available color names" },
+        "designs": { "type": "array", "description": "Available designs or styles" },
+        "stockCount": { "type": "integer", "description": "Available inventory units" },
+        "active": { "type": "boolean", "description": "Whether visible on storefront" },
+        "featured": { "type": "boolean", "description": "Featured on home screen" },
+        "imageKey": { "type": "string", "description": "Visual key for product artwork" },
+        "imageBase64": { "type": "string", "description": "Optional compressed JPEG base64 product picture" },
+        "createdBy": { "type": "string", "description": "UID of admin who created the product" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": [
+        "name",
+        "description",
+        "categoryId",
+        "subCategory",
+        "priceInr",
+        "originalPriceInr",
+        "sizes",
+        "colors",
+        "designs",
+        "stockCount",
+        "active",
+        "featured",
+        "imageKey",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Customer profile and saved delivery address",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "fullName": { "type": "string", "description": "Customer full name" },
+        "email": { "type": "string", "description": "Customer email" },
+        "phone": { "type": "string", "description": "Customer phone number" },
+        "addressLine": { "type": "string", "description": "House, flat, street address" },
+        "city": { "type": "string", "description": "City" },
+        "state": { "type": "string", "description": "State" },
+        "pincode": { "type": "string", "description": "Postal PIN code" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": [
+        "userId",
+        "fullName",
+        "email",
+        "phone",
+        "addressLine",
+        "city",
+        "state",
+        "pincode",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CartItem": {
+      "title": "CartItem",
+      "description": "Item inside a customer's shopping cart",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "description": "Product document ID" },
+        "productName": { "type": "string", "description": "Product name snapshot" },
+        "categoryId": { "type": "string", "description": "Category ID" },
+        "priceInr": { "type": "number", "description": "Unit selling price" },
+        "quantity": { "type": "integer", "description": "Quantity selected" },
+        "selectedSize": { "type": "string", "description": "Selected size" },
+        "selectedColor": { "type": "string", "description": "Selected color" },
+        "selectedDesign": { "type": "string", "description": "Selected design" },
+        "imageKey": { "type": "string", "description": "Product image key" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": [
+        "productId",
+        "productName",
+        "categoryId",
+        "priceInr",
+        "quantity",
+        "selectedSize",
+        "selectedColor",
+        "selectedDesign",
+        "imageKey",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order with tracking status managed by CEO",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Customer Firebase Auth UID" },
+        "customerName": { "type": "string", "description": "Recipient full name" },
+        "customerPhone": { "type": "string", "description": "Recipient phone" },
+        "shippingAddress": { "type": "string", "description": "Full formatted delivery address" },
+        "paymentMethod": { "type": "string", "enum": ["ONLINE", "COD"] },
+        "paymentStatus": { "type": "string", "enum": ["PAID", "PENDING_COD"] },
+        "paymentRef": { "type": "string", "description": "Payment reference code" },
+        "subtotalInr": { "type": "number", "description": "Items subtotal" },
+        "deliveryFeeInr": { "type": "number", "description": "Delivery fee" },
+        "totalInr": { "type": "number", "description": "Final order total" },
+        "status": { "type": "string", "enum": ["PLACED", "PACKING", "SHIPPED", "DELIVERED", "CANCELLED"] },
+        "trackingNote": { "type": "string", "description": "Order status note" },
+        "items": { "type": "array", "description": "Bounded list of ordered line items" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": [
+        "userId",
+        "customerName",
+        "customerPhone",
+        "shippingAddress",
+        "paymentMethod",
+        "paymentStatus",
+        "paymentRef",
+        "subtotalInr",
+        "deliveryFeeInr",
+        "totalInr",
+        "status",
+        "trackingNote",
+        "items",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminSecurityConfig": {
+      "title": "AdminSecurityConfig",
+      "description": "CEO vault passcode hash configuration",
+      "type": "object",
+      "properties": {
+        "ceoEmail": { "type": "string", "description": "CEO security email" },
+        "saltHex": { "type": "string", "description": "Random salt hex" },
+        "passwordHashHex": { "type": "string", "description": "SHA-256 salted password hash" },
+        "updatedBy": { "type": "string", "description": "Admin UID" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": [
+        "ceoEmail",
+        "saltHex",
+        "passwordHashHex",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Clokart product inventory controlled by Founder/CEO"
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Customer profile and delivery address"
+    },
+    "/users/{userId}/cart/{cartItemId}": {
+      "schema": { "$ref": "#/entities/CartItem" },
+      "description": "Customer shopping cart items"
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer orders with packing, shipping, and delivery tracking"
+    },
+    "/admin_config/{configId}": {
+      "schema": { "$ref": "#/entities/AdminSecurityConfig" },
+      "description": "CEO security vault configuration"
+    }
+  }
+}

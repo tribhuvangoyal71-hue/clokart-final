@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">Clokart</string>
+    <string name="brand_tagline">Everything You Love, Curated by Tribhuvan Goyal</string>
+    <string name="founder_name">Tribhuvan Goyal</string>
+    <string name="ceo_email_default">tribhuvangoyal71@gmail.com</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_categories">Categories</string>
+    <string name="nav_cart">Cart</string>
+    <string name="nav_orders">My Orders</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="search_hint">Search clothes, watches, electronics, furniture...</string>
+    <string name="currency_symbol">₹</string>
+    <string name="add_to_cart">Add to Cart</string>
+    <string name="buy_now">Buy Now</string>
+    <string name="proceed_to_checkout">Proceed to Checkout</string>
+    <string name="place_order">Place Order</string>
+    <string name="ceo_portal_title">CEO Command Center</string>
+    <string name="error_generic">Something went wrong. Please try again.</string>
+</resources>
