@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
@@ -133,6 +134,40 @@ fun encodeUriToCompressedBase64(context: Context, uri: Uri): String? {
     }
 }
 
+fun encodeBitmapToCompressedBase64(bitmap: Bitmap): String? {
+    return try {
+        val targetMax = 440
+        val scale = minOf(
+            targetMax.toFloat() / bitmap.width.coerceAtLeast(1),
+            targetMax.toFloat() / bitmap.height.coerceAtLeast(1),
+            1f
+        )
+        val scaled = if (scale < 1f) {
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * scale).toInt().coerceAtLeast(1),
+                (bitmap.height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        } else {
+            bitmap
+        }
+        val out = ByteArrayOutputStream()
+        var quality = 78
+        scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        while (out.size() > 140_000 && quality > 35) {
+            out.reset()
+            quality -= 15
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        }
+        val bytes = out.toByteArray()
+        if (scaled != bitmap) scaled.recycle()
+        Base64.encodeToString(bytes, Base64.NO_WRAP)
+    } catch (_: Exception) {
+        null
+    }
+}
+
 fun decodeBase64ToImageBitmap(base64: String): ImageBitmap? {
     if (base64.isBlank()) return null
     return try {
@@ -140,6 +175,40 @@ fun decodeBase64ToImageBitmap(base64: String): ImageBitmap? {
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
     } catch (_: Exception) {
         null
+    }
+}
+
+@Composable
+fun RiderFaceAvatar(
+    faceBase64: String,
+    riderName: String,
+    modifier: Modifier = Modifier,
+    sizeDp: Int = 52
+) {
+    val decodedBitmap = remember(faceBase64) { decodeBase64ToImageBitmap(faceBase64) }
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+        modifier = modifier.size(sizeDp.dp)
+    ) {
+        if (decodedBitmap != null) {
+            Image(
+                bitmap = decodedBitmap,
+                contentDescription = if (riderName.isNotBlank()) "Verified face photo of rider $riderName" else "Verified rider face photo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                Icon(
+                    imageVector = Icons.Rounded.Person,
+                    contentDescription = if (riderName.isNotBlank()) "Rider $riderName" else "Delivery rider",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size((sizeDp * 0.56f).dp)
+                )
+            }
+        }
     }
 }
 

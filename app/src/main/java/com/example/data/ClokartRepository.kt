@@ -8,6 +8,8 @@ import com.example.model.CartItem
 import com.example.model.ClokartCatalog
 import com.example.model.ClokartCourierCatalog
 import com.example.model.ClokartPromotions
+import com.example.model.CodPaymentMode
+import com.example.model.CodSettlement
 import com.example.model.DeliveryActivationOtp
 import com.example.model.DeliveryPartner
 import com.example.model.DeliveryPartnerRequest
@@ -19,6 +21,8 @@ import com.example.model.OrderReturnType
 import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
 import com.example.model.Product
+import com.example.model.StaffEmployee
+import com.example.model.StaffRole
 import com.example.model.StorePaymentSettings
 import com.example.model.UserProfile
 import com.example.security.AdminSecurityHelper
@@ -239,14 +243,20 @@ class ClokartRepository(
         return try {
             val signedInUid = requireUserId()
             require(profile.fullName.trim().isNotEmpty()) { "Full name is required." }
+            val resolvedEmail = (profile.email.ifBlank { auth.currentUser?.email ?: "" }).trim().take(120)
+            require(resolvedEmail.length >= 3) { "Verified email is required." }
+            val cleanPhone = profile.phone.trim().take(20)
+            require(cleanPhone.count { it.isDigit() } >= 10 && cleanPhone.length >= 8) {
+                "Valid 10-digit mobile number is required."
+            }
             val docRef = db.collection("users").document(signedInUid)
             val existing = docRef.get().await()
             if (existing.exists()) {
                 docRef.update(
                     mapOf(
                         "fullName" to profile.fullName.trim().take(100),
-                        "email" to (profile.email.ifBlank { auth.currentUser?.email ?: "" }).trim().take(120),
-                        "phone" to profile.phone.trim().take(20),
+                        "email" to resolvedEmail,
+                        "phone" to cleanPhone,
                         "addressLine" to profile.addressLine.trim().take(250),
                         "city" to profile.city.trim().take(80),
                         "state" to profile.state.trim().take(80),
@@ -745,7 +755,11 @@ class ClokartRepository(
         email: String,
         phone: String,
         vehicle: String,
-        active: Boolean = true
+        active: Boolean = true,
+        facePhotoBase64: String = "",
+        emergencyPhone: String = "",
+        idProofLast4: String = "",
+        codLimitInr: Double = DeliveryPartner.DEFAULT_RIDER_COD_LIMIT_INR
     ): Result<Unit> {
         val cleanEmail = email.trim().lowercase()
         val path = "delivery_partners/$cleanEmail"
@@ -757,22 +771,34 @@ class ClokartRepository(
             val cleanName = name.trim().take(80)
             require(cleanName.length >= 2) { "Rider name must be at least 2 characters." }
             val cleanPhone = phone.trim().take(20)
-            require(cleanPhone.length >= 5) { "Enter a valid rider mobile number." }
+            require(cleanPhone.length >= 8 && cleanPhone.count { it.isDigit() } >= 10) {
+                "Enter a valid 10-digit rider mobile number."
+            }
             val cleanVehicle = vehicle.trim().ifBlank { "Bike • Local Hub" }.take(60)
+            val safeCap = codLimitInr.coerceIn(500.0, 100_000.0)
 
             val docRef = db.collection("delivery_partners").document(cleanEmail)
             val existing = docRef.get().await()
             if (existing.exists()) {
-                docRef.update(
-                    mapOf(
-                        "name" to cleanName,
-                        "phone" to cleanPhone,
-                        "vehicle" to cleanVehicle,
-                        "active" to active,
-                        "addedBy" to uid,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val updates = mutableMapOf<String, Any>(
+                    "name" to cleanName,
+                    "phone" to cleanPhone,
+                    "vehicle" to cleanVehicle,
+                    "active" to active,
+                    "codLimitInr" to safeCap,
+                    "addedBy" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (facePhotoBase64.length >= 50) {
+                    updates["facePhotoBase64"] = facePhotoBase64.take(220_000)
+                }
+                if (emergencyPhone.isNotBlank()) {
+                    updates["emergencyPhone"] = emergencyPhone.trim().take(20)
+                }
+                if (idProofLast4.isNotBlank()) {
+                    updates["idProofLast4"] = idProofLast4.trim().take(8)
+                }
+                docRef.update(updates).await()
             } else {
                 docRef.set(
                     mapOf(
@@ -780,6 +806,10 @@ class ClokartRepository(
                         "name" to cleanName,
                         "phone" to cleanPhone,
                         "vehicle" to cleanVehicle,
+                        "facePhotoBase64" to facePhotoBase64.take(220_000),
+                        "emergencyPhone" to emergencyPhone.trim().take(20),
+                        "idProofLast4" to idProofLast4.trim().take(8),
+                        "codLimitInr" to safeCap,
                         "active" to active,
                         "online" to true,
                         "addedBy" to uid,
@@ -793,6 +823,27 @@ class ClokartRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateRiderCodLimit(riderEmail: String, codLimitInr: Double): Result<Unit> {
+        val cleanEmail = riderEmail.trim().lowercase()
+        val path = "delivery_partners/$cleanEmail"
+        return try {
+            requireUserId()
+            val safeCap = codLimitInr.coerceIn(500.0, 100_000.0)
+            db.collection("delivery_partners").document(cleanEmail).update(
+                mapOf(
+                    "codLimitInr" to safeCap,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -856,7 +907,10 @@ class ClokartRepository(
         email: String,
         phone: String,
         vehicle: String,
-        city: String
+        city: String,
+        facePhotoBase64: String,
+        emergencyPhone: String,
+        idProofLast4: String
     ): Result<Unit> {
         val cleanEmail = email.trim().lowercase()
         val path = "delivery_requests/$cleanEmail"
@@ -868,7 +922,21 @@ class ClokartRepository(
             val cleanName = name.trim().take(80)
             require(cleanName.length >= 2) { "Enter your full name (at least 2 characters)." }
             val cleanPhone = phone.trim().take(20)
-            require(cleanPhone.length >= 5) { "Enter a valid mobile number." }
+            require(cleanPhone.length >= 8 && cleanPhone.count { it.isDigit() } >= 10) {
+                "Enter a valid 10-digit mobile number."
+            }
+            val cleanEmergency = emergencyPhone.trim().take(20)
+            require(cleanEmergency.length >= 8 && cleanEmergency.count { it.isDigit() } >= 10) {
+                "Enter a valid 10-digit emergency family contact number."
+            }
+            val cleanId4 = idProofLast4.trim().uppercase().take(4)
+            require(cleanId4.length == 4) {
+                "Enter last 4 digits/letters of Aadhaar or Driving Licence."
+            }
+            val cleanFace = facePhotoBase64.take(220_000)
+            require(cleanFace.length >= 50) {
+                "Live rider face photo is mandatory for customer safety."
+            }
             val cleanVehicle = vehicle.trim().ifBlank { "Bike" }.take(60)
             require(cleanVehicle.length >= 2) { "Select your delivery vehicle." }
             val cleanCity = city.trim().take(80)
@@ -879,7 +947,7 @@ class ClokartRepository(
             if (existing.exists()) {
                 val existingStatus = existing.getString("status") ?: "PENDING"
                 if (existingStatus == "APPROVED_OTP_SENT") {
-                    throw IllegalStateException("Already approved! Enter the 6-digit OTP from CEO Tribhuvan Goyal.")
+                    throw IllegalStateException("Already approved! Enter the 6-digit OTP from CEO or Authorized Employee.")
                 }
                 if (existingStatus == "ACTIVATED") {
                     throw IllegalStateException("Your rider account is already active.")
@@ -891,6 +959,9 @@ class ClokartRepository(
                         "phone" to cleanPhone,
                         "vehicle" to cleanVehicle,
                         "city" to cleanCity,
+                        "facePhotoBase64" to cleanFace,
+                        "emergencyPhone" to cleanEmergency,
+                        "idProofLast4" to cleanId4,
                         "status" to "PENDING",
                         "rejectedReason" to "",
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -905,6 +976,9 @@ class ClokartRepository(
                         "phone" to cleanPhone,
                         "vehicle" to cleanVehicle,
                         "city" to cleanCity,
+                        "facePhotoBase64" to cleanFace,
+                        "emergencyPhone" to cleanEmergency,
+                        "idProofLast4" to cleanId4,
                         "status" to "PENDING",
                         "otpHash" to "",
                         "approvedBy" to "",
@@ -1034,7 +1108,9 @@ class ClokartRepository(
             val cleanName = name.trim().take(80)
             require(cleanName.length >= 2) { "Rider name must be at least 2 characters." }
             val cleanPhone = phone.trim().take(20)
-            require(cleanPhone.length >= 5) { "Enter a valid mobile number." }
+            require(cleanPhone.length >= 8 && cleanPhone.count { it.isDigit() } >= 10) {
+                "Enter a valid 10-digit rider mobile number."
+            }
             val cleanVehicle = vehicle.trim().ifBlank { "Bike" }.take(60)
             val cleanCity = city.trim().ifBlank { "Local Hub" }.take(80)
             require(otp6.matches(Regex("^[0-9]{6}$"))) { "OTP must be 6 digits." }
@@ -1061,12 +1137,15 @@ class ClokartRepository(
                 batch.set(
                     reqRef,
                     mapOf(
-                        "uid" to "ceo_invite",
+                        "uid" to "staff_invite",
                         "email" to cleanEmail,
                         "name" to cleanName,
                         "phone" to cleanPhone,
                         "vehicle" to cleanVehicle,
                         "city" to cleanCity,
+                        "facePhotoBase64" to "",
+                        "emergencyPhone" to "",
+                        "idProofLast4" to "",
                         "status" to "APPROVED_OTP_SENT",
                         "otpHash" to otpHash,
                         "approvedBy" to uid,
@@ -1102,7 +1181,7 @@ class ClokartRepository(
         val path = "delivery_requests/$cleanEmail"
         return try {
             requireUserId()
-            val cleanReason = reason.trim().ifBlank { "Not approved right now by CEO." }.take(200)
+            val cleanReason = reason.trim().ifBlank { "Not approved right now by company team." }.take(200)
             val batch = db.batch()
             batch.update(
                 db.collection("delivery_requests").document(cleanEmail),
@@ -1126,7 +1205,11 @@ class ClokartRepository(
 
     suspend fun activateDeliveryPartnerWithOtp(
         request: DeliveryPartnerRequest,
-        enteredOtp: String
+        enteredOtp: String,
+        capturedFaceBase64: String = "",
+        phoneOverride: String = "",
+        emergencyPhoneOverride: String = "",
+        idLast4Override: String = ""
     ): Result<Unit> {
         val cleanEmail = request.email.trim().lowercase()
         val path = "delivery_partners/$cleanEmail"
@@ -1134,15 +1217,31 @@ class ClokartRepository(
             requireUserId()
             val cleanOtp = enteredOtp.filter { it.isDigit() }
             require(cleanOtp.length == 6) {
-                "Enter the 6-digit Activation OTP from CEO Tribhuvan Goyal."
+                "Enter the 6-digit Activation OTP from CEO or Authorized Employee."
             }
             require(request.status == "APPROVED_OTP_SENT" && request.otpHash.isNotBlank()) {
-                "Your request is still waiting for CEO OTP approval."
+                "Your request is still waiting for company OTP approval."
             }
             val computedHash = AdminSecurityHelper.hashOnboardingOtp(cleanEmail, cleanOtp)
             require(computedHash.equals(request.otpHash, ignoreCase = true)) {
-                "Wrong 6-digit Activation OTP. Please ask CEO Tribhuvan Goyal."
+                "Wrong 6-digit Activation OTP. Please confirm with CEO or authorized employee."
             }
+            val effectiveFace = capturedFaceBase64.takeIf { it.length >= 50 }
+                ?: request.facePhotoBase64
+            require(effectiveFace.length >= 50) {
+                "Take or upload your clear Face Photo before activating rider duty."
+            }
+            val effectivePhone = phoneOverride.trim().ifBlank { request.phone.trim() }.take(20)
+            require(effectivePhone.length >= 8 && effectivePhone.count { it.isDigit() } >= 10) {
+                "Valid 10-digit mobile number is required."
+            }
+            val effectiveEmergency = emergencyPhoneOverride.trim()
+                .ifBlank { request.emergencyPhone.trim() }
+                .take(20)
+            val effectiveId4 = idLast4Override.trim()
+                .ifBlank { request.idProofLast4.trim() }
+                .uppercase()
+                .take(8)
             val vehicleSummary = "${request.vehicle.trim()} • ${request.city.trim()}"
                 .trim()
                 .trim('•', ' ')
@@ -1155,8 +1254,12 @@ class ClokartRepository(
                 mapOf(
                     "email" to cleanEmail,
                     "name" to request.name.trim().take(80),
-                    "phone" to request.phone.trim().take(20),
+                    "phone" to effectivePhone,
                     "vehicle" to vehicleSummary,
+                    "facePhotoBase64" to effectiveFace.take(220_000),
+                    "emergencyPhone" to effectiveEmergency,
+                    "idProofLast4" to effectiveId4,
+                    "codLimitInr" to DeliveryPartner.DEFAULT_RIDER_COD_LIMIT_INR,
                     "active" to true,
                     "online" to true,
                     "activationOtpHash" to computedHash,
@@ -1168,6 +1271,10 @@ class ClokartRepository(
             batch.update(
                 db.collection("delivery_requests").document(cleanEmail),
                 mapOf(
+                    "phone" to effectivePhone,
+                    "facePhotoBase64" to effectiveFace.take(220_000),
+                    "emergencyPhone" to effectiveEmergency,
+                    "idProofLast4" to effectiveId4,
                     "status" to "ACTIVATED",
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -1236,6 +1343,7 @@ class ClokartRepository(
                     "assignedRiderEmail" to cleanEmail,
                     "assignedRiderName" to rider.name.trim().take(80),
                     "assignedRiderPhone" to rider.phone.trim().take(20),
+                    "assignedRiderFaceBase64" to rider.facePhotoBase64.take(220_000),
                     "deliveryOtpHash" to otpHash,
                     "deliveryOtpEnteredHash" to "",
                     "trackingNote" to "Assigned to Trivokart Partner ${rider.name.trim().take(40)} • ETA: $cleanEta".take(250),
@@ -1844,6 +1952,287 @@ class ClokartRepository(
             throw e
         } catch (_: Exception) {
             // Audit log write should never crash primary UX
+        }
+    }
+
+    fun observeMyStaffEmployeeProfile(email: String): Flow<StaffEmployee?> = flow {
+        val uid = requireUserId()
+        val normalized = email.trim().lowercase()
+        if (normalized.isBlank()) {
+            emit(null)
+            return@flow
+        }
+        val path = "staff_employees/$normalized"
+        emitAll(
+            db.collection("staff_employees").document(normalized)
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            StaffEmployee::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else null
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        emit(null)
+                    } else {
+                        logStreamErrorIfAuthenticated(error, OperationType.GET, path, uid)
+                        throw error
+                    }
+                }
+        )
+    }
+
+    fun observeAllStaffEmployees(): Flow<List<StaffEmployee>> = flow {
+        val uid = requireUserId()
+        val path = "staff_employees"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        StaffEmployee::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(
+                        compareByDescending<StaffEmployee> { it.active }
+                            .thenBy { it.name.lowercase() }
+                    )
+                }
+                .catch { error ->
+                    logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveStaffEmployee(
+        name: String,
+        email: String,
+        phone: String,
+        role: StaffRole,
+        active: Boolean = true
+    ): Result<Unit> {
+        val cleanEmail = email.trim().lowercase()
+        val path = "staff_employees/$cleanEmail"
+        return try {
+            val uid = requireUserId()
+            require(cleanEmail.matches(Regex("^[a-z0-9._+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"))) {
+                "Enter a valid employee Gmail address."
+            }
+            require(cleanEmail != FOUNDER_EMAIL) {
+                "Founder already holds full CEO access."
+            }
+            val cleanName = name.trim().take(80)
+            require(cleanName.length >= 2) { "Employee name must be at least 2 characters." }
+            val cleanPhone = phone.trim().take(20)
+            require(cleanPhone.length >= 8 && cleanPhone.count { it.isDigit() } >= 10) {
+                "Enter a valid 10-digit employee mobile number."
+            }
+            val docRef = db.collection("staff_employees").document(cleanEmail)
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                docRef.update(
+                    mapOf(
+                        "name" to cleanName,
+                        "phone" to cleanPhone,
+                        "role" to role.name,
+                        "active" to active,
+                        "addedBy" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(
+                    mapOf(
+                        "email" to cleanEmail,
+                        "name" to cleanName,
+                        "phone" to cleanPhone,
+                        "role" to role.name,
+                        "active" to active,
+                        "addedBy" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteStaffEmployee(empEmail: String): Result<Unit> {
+        val cleanEmail = empEmail.trim().lowercase()
+        val path = "staff_employees/$cleanEmail"
+        return try {
+            requireUserId()
+            db.collection("staff_employees").document(cleanEmail).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeAllCodSettlements(): Flow<List<CodSettlement>> = flow {
+        val uid = requireUserId()
+        val path = "cod_settlements"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CodSettlement::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(
+                        compareBy<CodSettlement> { item ->
+                            when (item.status) {
+                                "PENDING_VERIFY" -> 0
+                                "REJECTED" -> 1
+                                else -> 2
+                            }
+                        }.thenByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+                    )
+                }
+                .catch { error ->
+                    logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeRiderCodSettlements(riderEmail: String): Flow<List<CodSettlement>> = flow {
+        val uid = requireUserId()
+        val normalized = riderEmail.trim().lowercase()
+        if (normalized.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "cod_settlements"
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("riderEmail", normalized)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CodSettlement::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        emit(emptyList())
+                    } else {
+                        logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                        throw error
+                    }
+                }
+        )
+    }
+
+    suspend fun submitRiderCodSettlement(
+        rider: DeliveryPartner,
+        amountInr: Double,
+        paymentMode: CodPaymentMode,
+        referenceCode: String,
+        orderIds: List<String>,
+        notes: String
+    ): Result<Unit> {
+        val path = "cod_settlements"
+        return try {
+            requireUserId()
+            val cleanEmail = rider.email.trim().lowercase()
+            require(cleanEmail.isNotBlank()) { "Rider email missing." }
+            require(amountInr > 0.0 && amountInr <= 500_000.0) { "Invalid COD settlement amount." }
+            val cleanRef = referenceCode.trim().take(80)
+            require(cleanRef.length >= 3) { "Enter UPI UTR number or office cash receipt code (min 3 characters)." }
+            val cleanOrders = orderIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(25)
+            require(cleanOrders.isNotEmpty()) { "No unsettled COD orders selected." }
+
+            val docRef = db.collection("cod_settlements").document()
+            docRef.set(
+                mapOf(
+                    "riderEmail" to cleanEmail,
+                    "riderName" to rider.name.trim().take(80),
+                    "amountInr" to amountInr,
+                    "paymentMode" to paymentMode.name,
+                    "referenceCode" to cleanRef,
+                    "orderIds" to cleanOrders,
+                    "status" to "PENDING_VERIFY",
+                    "verifiedBy" to "",
+                    "notes" to notes.trim().take(200),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun verifyCodSettlement(
+        settlement: CodSettlement,
+        approve: Boolean,
+        notes: String = ""
+    ): Result<Unit> {
+        val path = "cod_settlements/${settlement.id}"
+        return try {
+            val uid = requireUserId()
+            require(settlement.status == "PENDING_VERIFY") { "Settlement is already processed." }
+            val batch = db.batch()
+            val settleRef = db.collection("cod_settlements").document(settlement.id)
+            val nextStatus = if (approve) "VERIFIED" else "REJECTED"
+            val finalNote = notes.trim().ifBlank {
+                if (approve) "Verified by Company Desk" else "Deposit mismatch — contact office"
+            }.take(200)
+            batch.update(
+                settleRef,
+                mapOf(
+                    "status" to nextStatus,
+                    "verifiedBy" to uid,
+                    "notes" to finalNote,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            if (approve) {
+                settlement.orderIds.take(25).forEach { orderId ->
+                    val orderRef = db.collection("orders").document(orderId)
+                    batch.update(
+                        orderRef,
+                        mapOf(
+                            "codSettledToCompany" to true,
+                            "codSettledAt" to FieldValue.serverTimestamp(),
+                            "codSettlementRef" to settlement.referenceCode.take(80),
+                            "codVerifiedBy" to uid,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
         }
     }
 

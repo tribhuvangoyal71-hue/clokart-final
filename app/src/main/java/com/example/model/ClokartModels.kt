@@ -154,9 +154,15 @@ data class UserProfile(
         return if (pincode.isNotBlank()) "$base - $pincode" else base
     }
 
+    fun hasVerifiedPhone(): Boolean {
+        val cleanPhone = phone.trim()
+        val digitCount = cleanPhone.count { it.isDigit() }
+        return cleanPhone.length >= 8 && digitCount >= 10
+    }
+
     fun hasCompleteAddress(): Boolean =
         fullName.isNotBlank() &&
-            phone.trim().length >= 5 &&
+            hasVerifiedPhone() &&
             addressLine.isNotBlank() &&
             city.isNotBlank() &&
             pincode.isNotBlank()
@@ -229,9 +235,39 @@ data class Order(
     val assignedRiderEmail: String = "",
     val assignedRiderName: String = "",
     val assignedRiderPhone: String = "",
+    val assignedRiderFaceBase64: String = "",
     val deliveryOtpHash: String = "",
     val deliveryOtpEnteredHash: String = "",
+    val codSettledToCompany: Boolean = false,
+    val codSettledAt: Timestamp? = null,
+    val codSettlementRef: String = "",
+    val codVerifiedBy: String = "",
     val items: List<OrderLineItem> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+enum class StaffRole(val label: String) {
+    DISPATCH_MANAGER("Dispatch & OTP Manager"),
+    OPERATIONS_EXECUTIVE("Operations Executive"),
+    FINANCE_CLERK("COD & Finance Desk");
+
+    companion object {
+        fun fromRaw(raw: String): StaffRole =
+            entries.firstOrNull { it.name == raw } ?: DISPATCH_MANAGER
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class StaffEmployee(
+    @DocumentId val id: String = "",
+    val email: String = "",
+    val name: String = "",
+    val phone: String = "",
+    val role: String = StaffRole.DISPATCH_MANAGER.name,
+    val active: Boolean = true,
+    val addedBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -244,13 +280,21 @@ data class DeliveryPartner(
     val name: String = "",
     val phone: String = "",
     val vehicle: String = "",
+    val facePhotoBase64: String = "",
+    val emergencyPhone: String = "",
+    val idProofLast4: String = "",
+    val codLimitInr: Double = DEFAULT_RIDER_COD_LIMIT_INR,
     val active: Boolean = true,
     val online: Boolean = true,
     val activationOtpHash: String = "",
     val addedBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    companion object {
+        const val DEFAULT_RIDER_COD_LIMIT_INR = 3000.0
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -262,6 +306,9 @@ data class DeliveryPartnerRequest(
     val phone: String = "",
     val vehicle: String = "",
     val city: String = "",
+    val facePhotoBase64: String = "",
+    val emergencyPhone: String = "",
+    val idProofLast4: String = "",
     val status: String = "PENDING", // PENDING, APPROVED_OTP_SENT, ACTIVATED, REJECTED
     val otpHash: String = "",
     val approvedBy: String = "",
@@ -288,6 +335,33 @@ data class OrderDeliveryOtp(
     val otp: String = "",
     val riderName: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+enum class CodPaymentMode(val label: String) {
+    COMPANY_UPI("Company UPI Transfer"),
+    CASH_AT_OFFICE("Cash Handover at Office");
+
+    companion object {
+        fun fromRaw(raw: String): CodPaymentMode =
+            entries.firstOrNull { it.name == raw } ?: COMPANY_UPI
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class CodSettlement(
+    @DocumentId val id: String = "",
+    val riderEmail: String = "",
+    val riderName: String = "",
+    val amountInr: Double = 0.0,
+    val paymentMode: String = CodPaymentMode.COMPANY_UPI.name,
+    val referenceCode: String = "",
+    val orderIds: List<String> = emptyList(),
+    val status: String = "PENDING_VERIFY", // PENDING_VERIFY, VERIFIED, REJECTED
+    val verifiedBy: String = "",
+    val notes: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
 data class CourierPartnerOption(

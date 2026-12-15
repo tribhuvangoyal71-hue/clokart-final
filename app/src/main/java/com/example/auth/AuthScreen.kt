@@ -3,6 +3,7 @@ package com.example.auth
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -26,8 +27,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.DirectionsBike
+import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LocalShipping
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.ShoppingBag
+import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -35,6 +42,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,8 +57,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -61,10 +71,19 @@ import com.example.model.ClokartCatalog
 import com.example.model.FOUNDER_NAME
 import com.example.ui.theme.IndigoBright
 import com.example.ui.theme.IndigoPrimary
+import com.example.ui.theme.MintContainer
+import com.example.ui.theme.MintSuccess
+
+enum class AuthPortalMode {
+    CUSTOMER,
+    DELIVERY
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AuthScreen(
+    portalMode: AuthPortalMode = AuthPortalMode.CUSTOMER,
+    onSwitchPortal: (() -> Unit)? = null,
     onAuthSuccess: () -> Unit
 ) {
     val context = LocalContext.current
@@ -72,6 +91,13 @@ fun AuthScreen(
     val credentialManager = remember(context) { CredentialManager.create(context) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var visible by remember { mutableStateOf(false) }
+
+    val isDeliveryPortal = portalMode == AuthPortalMode.DELIVERY
+    val topGradientColors = if (isDeliveryPortal) {
+        listOf(Color(0xFF0F766E), Color(0xFF0D9488), MaterialTheme.colorScheme.background)
+    } else {
+        listOf(IndigoPrimary, IndigoBright, MaterialTheme.colorScheme.background)
+    }
 
     LaunchedEffect(Unit) {
         visible = true
@@ -87,15 +113,7 @@ fun AuthScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        IndigoPrimary,
-                        IndigoBright,
-                        MaterialTheme.colorScheme.background
-                    )
-                )
-            )
+            .background(Brush.verticalGradient(colors = topGradientColors))
             .systemBarsPadding()
     ) {
         Column(
@@ -117,13 +135,13 @@ fun AuthScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Surface(
                         shape = RoundedCornerShape(24.dp),
-                        color = Color.White.copy(alpha = 0.14f),
+                        color = Color.White.copy(alpha = 0.16f),
                         modifier = Modifier.size(84.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Rounded.ShoppingBag,
-                                contentDescription = "Trivokart Logo",
+                                imageVector = if (isDeliveryPortal) Icons.Rounded.DirectionsBike else Icons.Rounded.ShoppingBag,
+                                contentDescription = if (isDeliveryPortal) "Trivokart Delivery Partner Logo" else "Trivokart Logo",
                                 tint = Color.White,
                                 modifier = Modifier.size(44.dp)
                             )
@@ -131,13 +149,17 @@ fun AuthScreen(
                     }
                     Spacer(Modifier.height(14.dp))
                     Text(
-                        text = "TRIVOKART",
+                        text = if (isDeliveryPortal) "TRIVOKART RIDER" else "TRIVOKART",
                         style = MaterialTheme.typography.displaySmall,
                         color = Color.White,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Founded by $FOUNDER_NAME • CEO & Owner",
+                        text = if (isDeliveryPortal) {
+                            "Official Delivery Fleet Portal • $FOUNDER_NAME"
+                        } else {
+                            "Founded by $FOUNDER_NAME • CEO & Owner"
+                        },
                         style = MaterialTheme.typography.labelLarge,
                         color = Color.White.copy(alpha = 0.88f)
                     )
@@ -156,54 +178,106 @@ fun AuthScreen(
                     modifier = Modifier.padding(22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_hero_banner_1797194964520),
-                        contentDescription = "Trivokart featured marketplace showcase",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(155.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                    )
-
-                    Spacer(Modifier.height(16.dp))
-
-                    Text(
-                        text = "One Marketplace, 10 Lifestyle Categories",
-                        style = MaterialTheme.typography.titleLarge,
-                        textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Shop fashion, watches, formal wear, goggles, smart electronics, household & bedroom essentials with live order tracking.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Surface(
+                        color = if (isDeliveryPortal) MintContainer else MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = if (isDeliveryPortal) {
+                                "DELIVERY PARTNER LOGIN (SEPARATE PORTAL)"
+                            } else {
+                                "CUSTOMER LOGIN • GMAIL + PHONE VERIFIED"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isDeliveryPortal) MintSuccess else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
 
                     Spacer(Modifier.height(14.dp))
 
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        ClokartCatalog.categories.take(6).forEach { cat ->
-                            AssistChip(
-                                onClick = {},
-                                label = {
-                                    Text(
-                                        text = cat.shortTitle,
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                },
-                                colors = AssistChipDefaults.assistChipColors(
-                                    containerColor = cat.accentColor.copy(alpha = 0.12f),
-                                    labelColor = cat.accentColor
-                                ),
-                                border = null
-                            )
+                    if (isDeliveryPortal) {
+                        Text(
+                            text = "Start Delivering with Trivokart",
+                            style = MaterialTheme.typography.titleLarge,
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Sign in with Google and complete the 4 company safety checks before picking up parcels:",
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                RiderRequirementRow(Icons.Rounded.Email, "1. Verified Gmail ID (separate rider account)")
+                                RiderRequirementRow(Icons.Rounded.PhoneAndroid, "2. Active 10-Digit Mobile & Family Contact")
+                                RiderRequirementRow(Icons.Rounded.CameraAlt, "3. Live Face Photo (shown to customers)")
+                                RiderRequirementRow(Icons.Rounded.Key, "4. 6-Digit Company OTP (CEO or Employee)")
+                            }
+                        }
+                    } else {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_hero_banner_1797194964520),
+                            contentDescription = "Trivokart featured marketplace showcase",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(155.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                        )
+
+                        Spacer(Modifier.height(16.dp))
+
+                        Text(
+                            text = "One Marketplace, 10 Lifestyle Categories",
+                            style = MaterialTheme.typography.titleLarge,
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Sign in with verified Gmail & phone number to shop and receive live 4-digit doorstep delivery OTP protection.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Spacer(Modifier.height(14.dp))
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ClokartCatalog.categories.take(6).forEach { cat ->
+                                AssistChip(
+                                    onClick = {},
+                                    label = {
+                                        Text(
+                                            text = cat.shortTitle,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    },
+                                    colors = AssistChipDefaults.assistChipColors(
+                                        containerColor = cat.accentColor.copy(alpha = 0.12f),
+                                        labelColor = cat.accentColor
+                                    ),
+                                    border = null
+                                )
+                            }
                         }
                     }
 
@@ -230,15 +304,43 @@ fun AuthScreen(
                         }
                     }
 
+                    if (onSwitchPortal != null) {
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = onSwitchPortal,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(
+                                    if (isDeliveryPortal) "auth_switch_customer_button"
+                                    else "auth_switch_delivery_button"
+                                )
+                        ) {
+                            Icon(
+                                imageVector = if (isDeliveryPortal) Icons.Rounded.Storefront else Icons.Rounded.DirectionsBike,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (isDeliveryPortal) {
+                                    "Switch to Customer Shopping App"
+                                } else {
+                                    "Delivery Rider? Open Rider Login"
+                                }
+                            )
+                        }
+                    }
+
                     Spacer(Modifier.height(14.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly
                     ) {
-                        TrustPill(Icons.Rounded.VerifiedUser, "Gmail Login")
-                        TrustPill(Icons.Rounded.LocalShipping, "Live Tracking")
-                        TrustPill(Icons.Rounded.AdminPanelSettings, "CEO Portal")
+                        TrustPill(Icons.Rounded.VerifiedUser, "Gmail + Phone")
+                        TrustPill(Icons.Rounded.LocalShipping, "OTP Delivery")
+                        TrustPill(Icons.Rounded.AdminPanelSettings, "Company Guard")
                     }
                 }
             }
@@ -249,7 +351,27 @@ fun AuthScreen(
 }
 
 @Composable
-private fun TrustPill(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String) {
+private fun RiderRequirementRow(icon: ImageVector, label: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MintSuccess,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+private fun TrustPill(icon: ImageVector, label: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Surface(
             shape = CircleShape,

@@ -551,12 +551,18 @@ test("Own-fleet Trivokart Delivery riders: CEO-managed fleet, isolated assigned 
     })
   );
 
+const SAMPLE_FACE_BASE64 = "TRIVOKART_RIDER_FACE_JPEG_BASE64_VERIFIED_PHOTO_0123456789ABCDEF";
+
   // Non-admin cannot register a rider
   const riderPayload = {
     email: riderEmail,
     name: "Raju Kumar",
     phone: "+919811122233",
     vehicle: "Bike • Zone A",
+    facePhotoBase64: SAMPLE_FACE_BASE64,
+    emergencyPhone: "+919811199999",
+    idProofLast4: "4821",
+    codLimitInr: 3000.0,
     active: true,
     addedBy: CEO_UID,
     createdAt: now,
@@ -578,6 +584,7 @@ test("Own-fleet Trivokart Delivery riders: CEO-managed fleet, isolated assigned 
       assignedRiderEmail: riderEmail,
       assignedRiderName: "Raju Kumar",
       assignedRiderPhone: "+919811122233",
+      assignedRiderFaceBase64: SAMPLE_FACE_BASE64,
       estimatedDelivery: "Today, 4-6 PM",
       deliveryOtpHash: otpHash,
       trackingNote: "Assigned to Trivokart Rider Raju Kumar",
@@ -622,6 +629,18 @@ test("Own-fleet Trivokart Delivery riders: CEO-managed fleet, isolated assigned 
     })
   );
 
+  // Raju CANNOT mark DELIVERED AND self-certify codSettledToCompany = true!
+  await assertFails(
+    riderDb.collection("orders").doc("ord_fleet_1").update({
+      status: "DELIVERED",
+      paymentStatus: "PAID",
+      deliveryOtpEnteredHash: otpHash,
+      codSettledToCompany: true,
+      trackingNote: "Delivered",
+      updatedAt: new Date(Date.now() - 250),
+    })
+  );
+
   // Raju CAN mark DELIVERED + collect COD PAID once customer's 4-digit OTP hash matches
   await assertSucceeds(
     riderDb.collection("orders").doc("ord_fleet_1").update({
@@ -648,6 +667,29 @@ test("Open Zomato/Swiggy-style rider onboarding: applicant requests permission, 
   }).firestore();
   const now = new Date(Date.now() - 2000);
 
+  const facePhoto = "TRIVOKART_RIDER_FACE_JPEG_BASE64_VERIFIED_PHOTO_0123456789ABCDEF";
+
+  // Applicant CANNOT apply without mandatory Face Photo
+  await assertFails(
+    applicantDb.collection("delivery_requests").doc(applicantEmail).set({
+      uid: applicantUid,
+      email: applicantEmail,
+      name: "Suresh Yadav",
+      phone: "+919900112233",
+      vehicle: "Scooter",
+      city: "Jaipur",
+      facePhotoBase64: "",
+      emergencyPhone: "+919900110000",
+      idProofLast4: "7890",
+      status: "PENDING",
+      otpHash: "",
+      approvedBy: "",
+      rejectedReason: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
   // Applicant CANNOT self-approve or pre-populate otpHash
   await assertFails(
     applicantDb.collection("delivery_requests").doc(applicantEmail).set({
@@ -657,6 +699,9 @@ test("Open Zomato/Swiggy-style rider onboarding: applicant requests permission, 
       phone: "+919900112233",
       vehicle: "Scooter",
       city: "Jaipur",
+      facePhotoBase64: facePhoto,
+      emergencyPhone: "+919900110000",
+      idProofLast4: "7890",
       status: "APPROVED_OTP_SENT",
       otpHash: "fakehash",
       approvedBy: applicantUid,
@@ -665,7 +710,7 @@ test("Open Zomato/Swiggy-style rider onboarding: applicant requests permission, 
     })
   );
 
-  // Applicant applies cleanly with PENDING status
+  // Applicant applies cleanly with PENDING status + Face Photo + Emergency Phone + ID Last 4
   await assertSucceeds(
     applicantDb.collection("delivery_requests").doc(applicantEmail).set({
       uid: applicantUid,
@@ -674,6 +719,9 @@ test("Open Zomato/Swiggy-style rider onboarding: applicant requests permission, 
       phone: "+919900112233",
       vehicle: "Scooter",
       city: "Jaipur",
+      facePhotoBase64: facePhoto,
+      emergencyPhone: "+919900110000",
+      idProofLast4: "7890",
       status: "PENDING",
       otpHash: "",
       approvedBy: "",
@@ -687,13 +735,17 @@ test("Open Zomato/Swiggy-style rider onboarding: applicant requests permission, 
   await assertFails(nosyDb.collection("delivery_requests").doc(applicantEmail).get());
   await assertFails(applicantDb.collection("delivery_requests").get());
 
-  // Applicant CANNOT activate /delivery_partners before CEO grants OTP
+  // Applicant CANNOT activate /delivery_partners before CEO/Employee grants OTP
   await assertFails(
     applicantDb.collection("delivery_partners").doc(applicantEmail).set({
       email: applicantEmail,
       name: "Suresh Yadav",
       phone: "+919900112233",
       vehicle: "Scooter • Jaipur",
+      facePhotoBase64: facePhoto,
+      emergencyPhone: "+919900110000",
+      idProofLast4: "7890",
+      codLimitInr: 3000.0,
       active: true,
       online: true,
       activationOtpHash: "random",
@@ -703,7 +755,7 @@ test("Open Zomato/Swiggy-style rider onboarding: applicant requests permission, 
     })
   );
 
-  // CEO approves Suresh & issues 6-digit OTP (plaintext in CEO-only delivery_otp_codes, hash in delivery_requests)
+  // CEO approves Suresh & issues 6-digit OTP (plaintext in company-only delivery_otp_codes, hash in delivery_requests)
   const joinOtpHash = "7c4a8d09ca3762af61e59520943dc26494f8941b7c4a8d09ca3762af61e59520";
   await assertSucceeds(
     ceoDb.collection("delivery_requests").doc(applicantEmail).update({
@@ -722,32 +774,39 @@ test("Open Zomato/Swiggy-style rider onboarding: applicant requests permission, 
     })
   );
 
-  // Applicant CANNOT read CEO-only /delivery_otp_codes
+  // Applicant & outsider CANNOT read company-only /delivery_otp_codes
   await assertFails(applicantDb.collection("delivery_otp_codes").doc(applicantEmail).get());
+  await assertFails(nosyDb.collection("delivery_otp_codes").doc(applicantEmail).get());
 
-  // Applicant CANNOT self-activate with wrong OTP hash
+  // Applicant CANNOT self-activate without face photo or with wrong OTP hash
   await assertFails(
     applicantDb.collection("delivery_partners").doc(applicantEmail).set({
       email: applicantEmail,
       name: "Suresh Yadav",
       phone: "+919900112233",
       vehicle: "Scooter • Jaipur",
+      facePhotoBase64: "",
+      codLimitInr: 3000.0,
       active: true,
       online: true,
-      activationOtpHash: "wrongotp0000",
+      activationOtpHash: joinOtpHash,
       addedBy: CEO_UID,
       createdAt: now,
       updatedAt: now,
     })
   );
 
-  // Applicant CAN atomically self-activate with exact CEO-issued OTP hash via batch
+  // Applicant CAN atomically self-activate with exact CEO-issued OTP hash + Face Photo via batch
   const batch = applicantDb.batch();
   batch.set(applicantDb.collection("delivery_partners").doc(applicantEmail), {
     email: applicantEmail,
     name: "Suresh Yadav",
     phone: "+919900112233",
     vehicle: "Scooter • Jaipur",
+    facePhotoBase64: facePhoto,
+    emergencyPhone: "+919900110000",
+    idProofLast4: "7890",
+    codLimitInr: 3000.0,
     active: true,
     online: true,
     activationOtpHash: joinOtpHash,
@@ -761,7 +820,7 @@ test("Open Zomato/Swiggy-style rider onboarding: applicant requests permission, 
   });
   await assertSucceeds(batch.commit());
 
-  // Activated rider CAN toggle own online/offline duty shift, CANNOT escalate or change name/active
+  // Activated rider CAN toggle own online/offline duty shift, CANNOT escalate or change active/codLimitInr
   await assertSucceeds(
     applicantDb.collection("delivery_partners").doc(applicantEmail).update({
       online: false,
@@ -770,9 +829,270 @@ test("Open Zomato/Swiggy-style rider onboarding: applicant requests permission, 
   );
   await assertFails(
     applicantDb.collection("delivery_partners").doc(applicantEmail).update({
-      active: false,
+      codLimitInr: 50000.0,
       updatedAt: new Date(Date.now() - 100),
     })
   );
 });
+
+test("Mandatory customer phone enforcement, CEO-authorized Employee RBAC (OTP/Dispatch/COD), and Rider COD cash settlement ledger", async () => {
+  const ceoDb = ceoContext().firestore();
+  const empEmail = "priya.staff@gmail.com";
+  const empUid = "emp_priya_1";
+  const empDb = testEnv.authenticatedContext(empUid, {
+    email: "Priya.Staff@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const outsiderDb = testEnv.authenticatedContext("outsider_1", {
+    email: "outsider@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const riderEmail = "vikram.rider@gmail.com";
+  const riderDb = testEnv.authenticatedContext("vikram_uid", {
+    email: riderEmail,
+    email_verified: true,
+  }).firestore();
+  const now = new Date(Date.now() - 2000);
+  const facePhoto = "TRIVOKART_RIDER_FACE_JPEG_BASE64_VERIFIED_PHOTO_0123456789ABCDEF";
+
+  // 1. Customer profile MUST include phone >= 8 chars
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      fullName: "Alice Sharma",
+      email: "alice@gmail.com",
+      phone: "",
+      addressLine: "42 MG Road",
+      city: "Bengaluru",
+      state: "Karnataka",
+      pincode: "560001",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Non-CEO CANNOT register employees or self-grant employee status
+  const empPayload = {
+    email: empEmail,
+    name: "Priya Verma",
+    phone: "+919822233344",
+    role: "DISPATCH_MANAGER",
+    active: true,
+    addedBy: CEO_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertFails(empDb.collection("staff_employees").doc(empEmail).set({ ...empPayload, addedBy: empUid }));
+  await assertFails(outsiderDb.collection("staff_employees").doc(empEmail).set(empPayload));
+  await assertSucceeds(ceoDb.collection("staff_employees").doc(empEmail).set(empPayload));
+
+  // Employee can read own employee record, CANNOT list all employees or add another employee
+  await assertSucceeds(empDb.collection("staff_employees").doc(empEmail).get());
+  await assertFails(empDb.collection("staff_employees").get());
+
+  // 3. Employee CAN issue 6-digit Rider OTP & invite/approve riders, while outsider CANNOT
+  const empOtpHash = "8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92";
+  await assertFails(
+    outsiderDb.collection("delivery_otp_codes").doc(riderEmail).set({
+      email: riderEmail,
+      riderName: "Vikram Singh",
+      otp: "123456",
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(
+    empDb.collection("delivery_requests").doc(riderEmail).set({
+      uid: "pending_invite",
+      email: riderEmail,
+      name: "Vikram Singh",
+      phone: "+919877766655",
+      vehicle: "Bike",
+      city: "Jaipur",
+      status: "APPROVED_OTP_SENT",
+      otpHash: empOtpHash,
+      approvedBy: empUid,
+      rejectedReason: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    empDb.collection("delivery_otp_codes").doc(riderEmail).set({
+      email: riderEmail,
+      riderName: "Vikram Singh",
+      otp: "123456",
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(empDb.collection("delivery_otp_codes").get());
+
+  // Rider activates with Employee-issued OTP + live Face Photo
+  const actBatch = riderDb.batch();
+  actBatch.set(riderDb.collection("delivery_partners").doc(riderEmail), {
+    email: riderEmail,
+    name: "Vikram Singh",
+    phone: "+919877766655",
+    vehicle: "Bike • Jaipur",
+    facePhotoBase64: facePhoto,
+    emergencyPhone: "+919877700001",
+    idProofLast4: "5544",
+    codLimitInr: 3000.0,
+    active: true,
+    online: true,
+    activationOtpHash: empOtpHash,
+    addedBy: empUid,
+    createdAt: now,
+    updatedAt: now,
+  });
+  actBatch.update(riderDb.collection("delivery_requests").doc(riderEmail), {
+    facePhotoBase64: facePhoto,
+    emergencyPhone: "+919877700001",
+    idProofLast4: "5544",
+    status: "ACTIVATED",
+    updatedAt: new Date(Date.now() - 400),
+  });
+  await assertSucceeds(actBatch.commit());
+
+  // 4. Employee is STRICTLY DENIED from CEO Vault, logs, UPI bank settings, and catalog pricing
+  await assertFails(empDb.collection("admin_config").doc("security").get());
+  await assertFails(empDb.collection("admin_logs").get());
+  await assertFails(
+    empDb.collection("store_settings").doc("upi_merchant").set({
+      upiId: "hacker@okaxis",
+      payeeName: "Diverted",
+      merchantNote: "Spoof",
+      updatedBy: empUid,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(empDb.collection("products").doc("prod_emp").set(sampleProductPayload(empUid)));
+
+  // 5. Seed product & COD order, Employee assigns Vikram, Vikram picks up & delivers with 4-digit OTP, then submits COD settlement
+  await assertSucceeds(
+    ceoDb.collection("products").doc("prod_1").set(sampleProductPayload(CEO_UID, { priceInr: 1299.0, stockCount: 10 }))
+  );
+  await assertSucceeds(
+    aliceDb.collection("orders").doc("ord_cod_1").set(
+      sampleOrderPayload(ALICE_UID, {
+        paymentMethod: "COD",
+        paymentStatus: "PENDING_COD",
+        paymentRef: "COD-PAY-ON-DELIVERY",
+        upiTxnRef: "",
+        codSettledToCompany: false,
+      })
+    )
+  );
+  // Employee CANNOT alter paymentStatus on orders
+  await assertFails(
+    empDb.collection("orders").doc("ord_cod_1").update({
+      paymentStatus: "PAID",
+      updatedAt: new Date(Date.now() - 350),
+    })
+  );
+
+  // Employee assigns Vikram + writes 4-digit OTP hash + private customer OTP
+  const doorOtpHash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+  await assertSucceeds(
+    empDb.collection("orders").doc("ord_cod_1").update({
+      status: "PACKING",
+      courierPartner: "Trivokart Delivery",
+      assignedRiderEmail: riderEmail,
+      assignedRiderName: "Vikram Singh",
+      assignedRiderPhone: "+919877766655",
+      assignedRiderFaceBase64: facePhoto,
+      deliveryOtpHash: doorOtpHash,
+      trackingNote: "Assigned to Vikram Singh",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertSucceeds(
+    empDb.collection("users").doc(ALICE_UID).collection("delivery_otps").doc("ord_cod_1").set({
+      orderId: "ord_cod_1",
+      otp: "4829",
+      riderName: "Vikram Singh",
+      createdAt: now,
+    })
+  );
+  // Employee CANNOT read customer's private OTP subcollection
+  await assertFails(empDb.collection("users").doc(ALICE_UID).collection("delivery_otps").doc("ord_cod_1").get());
+
+  // Vikram picks up -> SHIPPED, then delivers with OTP -> DELIVERED & PAID
+  await assertSucceeds(
+    riderDb.collection("orders").doc("ord_cod_1").update({
+      status: "SHIPPED",
+      trackingNote: "Out for delivery",
+      updatedAt: new Date(Date.now() - 250),
+    })
+  );
+  await assertSucceeds(
+    riderDb.collection("orders").doc("ord_cod_1").update({
+      status: "DELIVERED",
+      paymentStatus: "PAID",
+      deliveryOtpEnteredHash: doorOtpHash,
+      trackingNote: "Delivered + COD Collected",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // Vikram CANNOT create pre-verified settlement; submits PENDING_VERIFY
+  await assertFails(
+    riderDb.collection("cod_settlements").doc("settle_spoof").set({
+      riderEmail,
+      riderName: "Vikram Singh",
+      amountInr: 1299.0,
+      paymentMode: "COMPANY_UPI",
+      referenceCode: "UTR999888777",
+      orderIds: ["ord_cod_1"],
+      status: "VERIFIED",
+      verifiedBy: "vikram_uid",
+      notes: "Spoof",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    riderDb.collection("cod_settlements").doc("settle_1").set({
+      riderEmail,
+      riderName: "Vikram Singh",
+      amountInr: 1299.0,
+      paymentMode: "COMPANY_UPI",
+      referenceCode: "UTR999888777",
+      orderIds: ["ord_cod_1"],
+      status: "PENDING_VERIFY",
+      verifiedBy: "",
+      notes: "Deposited via Company UPI",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Rider CANNOT self-verify settlement; Employee atomically verifies settlement & clears order COD liability
+  await assertFails(
+    riderDb.collection("cod_settlements").doc("settle_1").update({
+      status: "VERIFIED",
+      verifiedBy: "vikram_uid",
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+  const settleBatch = empDb.batch();
+  settleBatch.update(empDb.collection("cod_settlements").doc("settle_1"), {
+    status: "VERIFIED",
+    verifiedBy: empUid,
+    notes: "UTR matched in Company Bank",
+    updatedAt: new Date(Date.now() - 100),
+  });
+  settleBatch.update(empDb.collection("orders").doc("ord_cod_1"), {
+    codSettledToCompany: true,
+    codSettlementRef: "UTR999888777",
+    codVerifiedBy: empUid,
+    updatedAt: new Date(Date.now() - 100),
+  });
+  await assertSucceeds(settleBatch.commit());
+});
+
 

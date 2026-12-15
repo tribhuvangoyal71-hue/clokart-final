@@ -66,6 +66,7 @@ import com.example.model.Order
 import com.example.model.OrderReturnType
 import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
+import com.example.ui.components.RiderFaceAvatar
 import com.example.ui.components.copyTextToClipboard
 import com.example.ui.components.formatInr
 import com.example.ui.theme.AmberContainer
@@ -393,19 +394,19 @@ private fun OrderTrackingCard(
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.DirectionsBike,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
+                                        RiderFaceAvatar(
+                                            faceBase64 = order.assignedRiderFaceBase64,
+                                            riderName = order.assignedRiderName,
+                                            sizeDp = 50,
+                                            modifier = Modifier.testTag("order_rider_avatar_${order.id}")
                                         )
                                         Column {
                                             Text(
-                                                text = "Delivery Partner: ${order.assignedRiderName}",
-                                                style = MaterialTheme.typography.labelMedium,
+                                                text = "Verified Rider: ${order.assignedRiderName}",
+                                                style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.Bold
                                             )
                                             if (order.assignedRiderPhone.isNotBlank()) {
@@ -413,6 +414,13 @@ private fun OrderTrackingCard(
                                                     text = order.assignedRiderPhone,
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (order.assignedRiderFaceBase64.isNotBlank()) {
+                                                Text(
+                                                    text = "Match rider's face photo before handover",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MintSuccess
                                                 )
                                             }
                                         }
@@ -440,7 +448,7 @@ private fun OrderTrackingCard(
                             }
                         }
 
-                        if (deliveryOtp.isNotBlank() && status != OrderStatus.DELIVERED && status != OrderStatus.CANCELLED) {
+                        if (status == OrderStatus.SHIPPED && deliveryOtp.isNotBlank()) {
                             Surface(
                                 color = AmberContainer,
                                 shape = RoundedCornerShape(12.dp),
@@ -465,11 +473,35 @@ private fun OrderTrackingCard(
                                             color = AmberOnContainer
                                         )
                                         Text(
-                                            text = "Share this 4-digit OTP only when your Trivokart partner hands over the parcel.",
+                                            text = "Unlocked on pickup confirmation! Share this 4-digit OTP only after matching your rider's face photo & parcel.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = AmberOnContainer
                                         )
                                     }
+                                }
+                            }
+                        } else if (status == OrderStatus.PACKING && order.assignedRiderEmail.isNotBlank()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("order_otp_pending_pickup_${order.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Pin,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = "Rider ${order.assignedRiderName} assigned • Your 4-digit Delivery OTP unlocks here automatically as soon as the rider confirms parcel pickup.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
                                 }
                             }
                         }

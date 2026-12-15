@@ -51,6 +51,19 @@ service cloud.firestore {
              get(/databases/$(database)/documents/delivery_partners/$(request.auth.token.email.lower())).data.active == true;
     }
 
+    function isActiveEmployee() {
+      return isSignedIn() &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email_verified == true &&
+             'email' in request.auth.token &&
+             exists(/databases/$(database)/documents/staff_employees/$(request.auth.token.email.lower())) &&
+             get(/databases/$(database)/documents/staff_employees/$(request.auth.token.email.lower())).data.active == true;
+    }
+
+    function isStaffOperator() {
+      return isAdmin() || isActiveEmployee();
+    }
+
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
@@ -76,8 +89,8 @@ service cloud.firestore {
     function isValidUserProfile(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100 &&
-             data.email is string && data.email.size() <= 120 &&
-             data.phone is string && data.phone.size() <= 20 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+             data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 20 &&
              data.addressLine is string && data.addressLine.size() <= 250 &&
              data.city is string && data.city.size() <= 80 &&
              data.state is string && data.state.size() <= 80 &&
@@ -163,14 +176,19 @@ service cloud.firestore {
              (!('assignedRiderEmail' in data) || (data.assignedRiderEmail is string && data.assignedRiderEmail.size() <= 120)) &&
              (!('assignedRiderName' in data) || (data.assignedRiderName is string && data.assignedRiderName.size() <= 80)) &&
              (!('assignedRiderPhone' in data) || (data.assignedRiderPhone is string && data.assignedRiderPhone.size() <= 20)) &&
+             (!('assignedRiderFaceBase64' in data) || (data.assignedRiderFaceBase64 is string && data.assignedRiderFaceBase64.size() <= 220000)) &&
              (!('deliveryOtpHash' in data) || (data.deliveryOtpHash is string && data.deliveryOtpHash.size() <= 64)) &&
-             (!('deliveryOtpEnteredHash' in data) || (data.deliveryOtpEnteredHash is string && data.deliveryOtpEnteredHash.size() <= 64));
+             (!('deliveryOtpEnteredHash' in data) || (data.deliveryOtpEnteredHash is string && data.deliveryOtpEnteredHash.size() <= 64)) &&
+             (!('codSettledToCompany' in data) || data.codSettledToCompany is bool) &&
+             (!('codSettledAt' in data) || data.codSettledAt is timestamp) &&
+             (!('codSettlementRef' in data) || (data.codSettlementRef is string && data.codSettlementRef.size() <= 80)) &&
+             (!('codVerifiedBy' in data) || (data.codVerifiedBy is string && data.codVerifiedBy.size() <= 128));
     }
 
     function isValidOrder(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
-             data.customerPhone is string && data.customerPhone.size() >= 5 && data.customerPhone.size() <= 20 &&
+             data.customerPhone is string && data.customerPhone.size() >= 8 && data.customerPhone.size() <= 20 &&
              data.shippingAddress is string && data.shippingAddress.size() >= 5 && data.shippingAddress.size() <= 400 &&
              data.paymentMethod in ['ONLINE', 'COD'] &&
              data.paymentRef is string && data.paymentRef.size() <= 80 &&
@@ -184,11 +202,24 @@ service cloud.firestore {
              data.items is list && data.items.size() >= 1 && data.items.size() <= 6 && data.items[0] is map;
     }
 
+    function isValidStaffEmployee(data, empEmail) {
+      return data.email is string && data.email == empEmail &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+             data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 20 &&
+             data.role is string && data.role in ['DISPATCH_MANAGER', 'OPERATIONS_EXECUTIVE', 'FINANCE_CLERK'] &&
+             data.active is bool &&
+             data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 128;
+    }
+
     function isValidDeliveryPartner(data, riderEmail) {
       return data.email is string && data.email == riderEmail &&
              data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
-             data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 20 &&
+             data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 20 &&
              data.vehicle is string && data.vehicle.size() <= 60 &&
+             (!('facePhotoBase64' in data) || (data.facePhotoBase64 is string && data.facePhotoBase64.size() <= 220000)) &&
+             (!('emergencyPhone' in data) || (data.emergencyPhone is string && data.emergencyPhone.size() <= 20)) &&
+             (!('idProofLast4' in data) || (data.idProofLast4 is string && data.idProofLast4.size() <= 8)) &&
+             (!('codLimitInr' in data) || (data.codLimitInr is number && data.codLimitInr >= 500.0 && data.codLimitInr <= 100000.0)) &&
              data.active is bool &&
              (!('online' in data) || data.online is bool) &&
              (!('activationOtpHash' in data) || (data.activationOtpHash is string && data.activationOtpHash.size() <= 64)) &&
@@ -199,13 +230,29 @@ service cloud.firestore {
       return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
              data.email is string && data.email == riderEmail &&
              data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
-             data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 20 &&
+             data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 20 &&
              data.vehicle is string && data.vehicle.size() >= 2 && data.vehicle.size() <= 60 &&
              data.city is string && data.city.size() >= 2 && data.city.size() <= 80 &&
+             (!('facePhotoBase64' in data) || (data.facePhotoBase64 is string && data.facePhotoBase64.size() <= 220000)) &&
+             (!('emergencyPhone' in data) || (data.emergencyPhone is string && data.emergencyPhone.size() <= 20)) &&
+             (!('idProofLast4' in data) || (data.idProofLast4 is string && data.idProofLast4.size() <= 8)) &&
              data.status in ['PENDING', 'APPROVED_OTP_SENT', 'ACTIVATED', 'REJECTED'] &&
              (!('otpHash' in data) || (data.otpHash is string && data.otpHash.size() <= 64)) &&
              (!('approvedBy' in data) || (data.approvedBy is string && data.approvedBy.size() <= 128)) &&
              (!('rejectedReason' in data) || (data.rejectedReason is string && data.rejectedReason.size() <= 200));
+    }
+
+    function isValidCodSettlement(data) {
+      return data.riderEmail is string && isValidRiderId(data.riderEmail) &&
+             data.riderName is string && data.riderName.size() >= 2 && data.riderName.size() <= 80 &&
+             data.amountInr is number && data.amountInr > 0.0 && data.amountInr <= 500000.0 &&
+             data.paymentMode in ['COMPANY_UPI', 'CASH_AT_OFFICE'] &&
+             data.referenceCode is string && data.referenceCode.size() >= 3 && data.referenceCode.size() <= 80 &&
+             data.orderIds is list && data.orderIds.size() >= 1 && data.orderIds.size() <= 25 &&
+             data.orderIds[0] is string &&
+             data.status in ['PENDING_VERIFY', 'VERIFIED', 'REJECTED'] &&
+             (!('verifiedBy' in data) || (data.verifiedBy is string && data.verifiedBy.size() <= 128)) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 200));
     }
 
     function isValidAdminConfig(data) {
@@ -389,7 +436,7 @@ service cloud.firestore {
         allow get: if isValidId(userId) && isValidId(orderId) && (isOwner(userId) || isAdmin());
         allow list: if isOwner(userId) || isAdmin();
 
-        allow create, update: if isAdmin() &&
+        allow create, update: if isStaffOperator() &&
                                  isValidId(userId) &&
                                  isValidId(orderId) &&
                                  incoming().orderId == orderId &&
@@ -402,16 +449,17 @@ service cloud.firestore {
       }
     }
 
-    // Orders: Server-enforced product pricing, totals, coupons, UPI_VERIFY_PENDING gate, and own-fleet rider access
+    // Orders: Server-enforced product pricing, totals, coupons, UPI_VERIFY_PENDING gate, own-fleet rider access & COD company settlement
     match /orders/{orderId} {
       allow get: if isSignedIn() && isValidId(orderId) && (
         existing().userId == request.auth.uid ||
-        isAdmin() ||
+        isStaffOperator() ||
         ('assignedRiderEmail' in existing() && 'email' in request.auth.token && existing().assignedRiderEmail == request.auth.token.email.lower() && isApprovedRider())
       );
       allow list: if isSignedIn() && (
         existing().userId == request.auth.uid ||
         isBootstrappedAdmin() ||
+        isActiveEmployee() ||
         ('assignedRiderEmail' in existing() && 'email' in request.auth.token && existing().assignedRiderEmail == request.auth.token.email.lower() && isApprovedRider())
       );
 
@@ -420,6 +468,7 @@ service cloud.firestore {
                        isValidOrder(incoming()) &&
                        incoming().userId == request.auth.uid &&
                        incoming().status == 'PLACED' &&
+                       (!('codSettledToCompany' in incoming()) || incoming().codSettledToCompany == false) &&
                        (
                          (incoming().paymentMethod == 'COD' && incoming().paymentStatus == 'PENDING_COD') ||
                          (
@@ -447,7 +496,8 @@ service cloud.firestore {
                          'userId', 'customerName', 'customerPhone', 'shippingAddress',
                          'paymentMethod', 'paymentStatus', 'paymentRef', 'upiTxnRef',
                          'subtotalInr', 'deliveryFeeInr', 'discountInr', 'couponCode', 'totalInr',
-                         'status', 'returnType', 'returnReason', 'trackingNote', 'items', 'createdAt', 'updatedAt'
+                         'status', 'returnType', 'returnReason', 'trackingNote', 'codSettledToCompany',
+                         'items', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
@@ -462,10 +512,28 @@ service cloud.firestore {
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'status', 'paymentStatus', 'trackingNote',
                              'courierPartner', 'awbNumber', 'trackingUrl', 'estimatedDelivery',
-                             'assignedRiderEmail', 'assignedRiderName', 'assignedRiderPhone',
+                             'assignedRiderEmail', 'assignedRiderName', 'assignedRiderPhone', 'assignedRiderFaceBase64',
                              'deliveryOtpHash', 'deliveryOtpEnteredHash',
+                             'codSettledToCompany', 'codSettledAt', 'codSettlementRef', 'codVerifiedBy',
                              'updatedAt'
                            ])
+                         ) ||
+                         (
+                           isActiveEmployee() &&
+                           incoming().paymentStatus == existing().paymentStatus &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'trackingNote',
+                             'courierPartner', 'awbNumber', 'trackingUrl', 'estimatedDelivery',
+                             'assignedRiderEmail', 'assignedRiderName', 'assignedRiderPhone', 'assignedRiderFaceBase64',
+                             'deliveryOtpHash',
+                             'codSettledToCompany', 'codSettledAt', 'codSettlementRef', 'codVerifiedBy',
+                             'updatedAt'
+                           ]) &&
+                           (
+                             !('codSettledToCompany' in incoming()) ||
+                             incoming().codSettledToCompany == false ||
+                             (incoming().codSettledToCompany == true && incoming().codVerifiedBy == request.auth.uid)
+                           )
                          ) ||
                          (
                            'assignedRiderEmail' in existing() &&
@@ -519,37 +587,74 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Trivokart Own-Fleet Delivery Riders (managed by CEO, or self-activated with single-use CEO 6-digit OTP)
-    match /delivery_partners/{riderEmail} {
+    // Trivokart Company Staff Employees (strictly provisioned by CEO; employee can read own doc)
+    match /staff_employees/{empEmail} {
       allow get: if isSignedIn() &&
-                    isValidRiderId(riderEmail) &&
+                    isValidRiderId(empEmail) &&
                     (
                       isAdmin() ||
                       ('email_verified' in request.auth.token &&
                        request.auth.token.email_verified == true &&
                        'email' in request.auth.token &&
-                       request.auth.token.email.lower() == riderEmail)
+                       request.auth.token.email.lower() == empEmail)
                     );
       allow list: if isBootstrappedAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidRiderId(empEmail) &&
+                       isValidStaffEmployee(incoming(), empEmail) &&
+                       incoming().addedBy == request.auth.uid &&
+                       incoming().keys().hasAll(['email', 'name', 'phone', 'role', 'active', 'addedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['email', 'name', 'phone', 'role', 'active', 'addedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isAdmin() &&
+                       isValidRiderId(empEmail) &&
+                       isValidStaffEmployee(incoming(), empEmail) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'role', 'active', 'addedBy', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidRiderId(empEmail);
+    }
+
+    // Trivokart Own-Fleet Delivery Riders (managed by CEO/Employees, or self-activated with OTP + mandatory Face Photo)
+    match /delivery_partners/{riderEmail} {
+      allow get: if isSignedIn() &&
+                    isValidRiderId(riderEmail) &&
+                    (
+                      isStaffOperator() ||
+                      ('email_verified' in request.auth.token &&
+                       request.auth.token.email_verified == true &&
+                       'email' in request.auth.token &&
+                       request.auth.token.email.lower() == riderEmail)
+                    );
+      allow list: if isBootstrappedAdmin() || isActiveEmployee();
 
       allow create: if isSignedIn() &&
                        isValidRiderId(riderEmail) &&
                        isValidDeliveryPartner(incoming(), riderEmail) &&
                        incoming().keys().hasAll(['email', 'name', 'phone', 'vehicle', 'active', 'addedBy', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly([
-                         'email', 'name', 'phone', 'vehicle', 'active', 'online',
-                         'activationOtpHash', 'addedBy', 'createdAt', 'updatedAt'
+                         'email', 'name', 'phone', 'vehicle', 'facePhotoBase64',
+                         'emergencyPhone', 'idProofLast4', 'codLimitInr',
+                         'active', 'online', 'activationOtpHash', 'addedBy', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        (
-                         (isAdmin() && incoming().addedBy == request.auth.uid) ||
+                         (isStaffOperator() && incoming().addedBy == request.auth.uid) ||
                          (
                            'email_verified' in request.auth.token &&
                            request.auth.token.email_verified == true &&
                            'email' in request.auth.token &&
                            request.auth.token.email.lower() == riderEmail &&
                            incoming().active == true &&
+                           'facePhotoBase64' in incoming() &&
+                           incoming().facePhotoBase64 is string &&
+                           incoming().facePhotoBase64.size() >= 50 &&
+                           (!('codLimitInr' in incoming()) || (incoming().codLimitInr >= 500.0 && incoming().codLimitInr <= 5000.0)) &&
                            'activationOtpHash' in incoming() &&
                            incoming().activationOtpHash != '' &&
                            exists(/databases/$(database)/documents/delivery_requests/$(riderEmail)) &&
@@ -566,8 +671,11 @@ service cloud.firestore {
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        (
                          (
-                           isAdmin() &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'vehicle', 'active', 'online', 'addedBy', 'updatedAt'])
+                           isStaffOperator() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'phone', 'vehicle', 'facePhotoBase64', 'emergencyPhone',
+                             'idProofLast4', 'codLimitInr', 'active', 'online', 'addedBy', 'updatedAt'
+                           ])
                          ) ||
                          (
                            'email_verified' in request.auth.token &&
@@ -582,18 +690,18 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidRiderId(riderEmail);
     }
 
-    // Zomato/Swiggy-style Open Delivery Partner Requests (verified Google users apply; ONLY CEO grants OTP permission)
+    // Zomato/Swiggy-style Open Delivery Partner Requests (verified Google users submit Phone + Face KYC; ONLY CEO/Authorized Employee grants OTP)
     match /delivery_requests/{riderEmail} {
       allow get: if isSignedIn() &&
                     isValidRiderId(riderEmail) &&
                     (
-                      isAdmin() ||
+                      isStaffOperator() ||
                       ('email_verified' in request.auth.token &&
                        request.auth.token.email_verified == true &&
                        'email' in request.auth.token &&
                        request.auth.token.email.lower() == riderEmail)
                     );
-      allow list: if isBootstrappedAdmin();
+      allow list: if isBootstrappedAdmin() || isActiveEmployee();
 
       allow create: if isSignedIn() &&
                        isValidRiderId(riderEmail) &&
@@ -601,12 +709,13 @@ service cloud.firestore {
                        incoming().keys().hasAll(['uid', 'email', 'name', 'phone', 'vehicle', 'city', 'status', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly([
                          'uid', 'email', 'name', 'phone', 'vehicle', 'city',
+                         'facePhotoBase64', 'emergencyPhone', 'idProofLast4',
                          'status', 'otpHash', 'approvedBy', 'rejectedReason', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        (
-                         isAdmin() ||
+                         isStaffOperator() ||
                          (
                            'email_verified' in request.auth.token &&
                            request.auth.token.email_verified == true &&
@@ -614,6 +723,9 @@ service cloud.firestore {
                            request.auth.token.email.lower() == riderEmail &&
                            incoming().uid == request.auth.uid &&
                            incoming().status == 'PENDING' &&
+                           'facePhotoBase64' in incoming() &&
+                           incoming().facePhotoBase64 is string &&
+                           incoming().facePhotoBase64.size() >= 50 &&
                            (!('otpHash' in incoming()) || incoming().otpHash == '') &&
                            (!('approvedBy' in incoming()) || incoming().approvedBy == '')
                          )
@@ -626,9 +738,11 @@ service cloud.firestore {
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        (
                          (
-                           isAdmin() &&
+                           isStaffOperator() &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'name', 'phone', 'vehicle', 'city', 'status', 'otpHash', 'approvedBy', 'rejectedReason', 'updatedAt'
+                             'name', 'phone', 'vehicle', 'city', 'facePhotoBase64',
+                             'emergencyPhone', 'idProofLast4', 'status', 'otpHash',
+                             'approvedBy', 'rejectedReason', 'updatedAt'
                            ])
                          ) ||
                          (
@@ -640,15 +754,21 @@ service cloud.firestore {
                              (
                                existing().status in ['PENDING', 'REJECTED'] &&
                                incoming().status == 'PENDING' &&
+                               'facePhotoBase64' in incoming() &&
+                               incoming().facePhotoBase64 is string &&
+                               incoming().facePhotoBase64.size() >= 50 &&
                                incoming().diff(existing()).affectedKeys().hasOnly([
-                                 'uid', 'name', 'phone', 'vehicle', 'city', 'status', 'rejectedReason', 'updatedAt'
+                                 'uid', 'name', 'phone', 'vehicle', 'city', 'facePhotoBase64',
+                                 'emergencyPhone', 'idProofLast4', 'status', 'rejectedReason', 'updatedAt'
                                ])
                              ) ||
                              (
                                existing().status == 'APPROVED_OTP_SENT' &&
                                incoming().status == 'ACTIVATED' &&
                                existsAfter(/databases/$(database)/documents/delivery_partners/$(riderEmail)) &&
-                               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'phone', 'facePhotoBase64', 'emergencyPhone', 'idProofLast4', 'status', 'updatedAt'
+                               ])
                              )
                            )
                          )
@@ -657,12 +777,12 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidRiderId(riderEmail);
     }
 
-    // CEO-only plaintext 6-digit Activation OTPs (never readable by applicants or riders)
+    // Company-private 6-digit Activation OTPs (strictly readable/writable ONLY by CEO and authorized employees)
     match /delivery_otp_codes/{riderEmail} {
-      allow get: if isAdmin() && isValidRiderId(riderEmail);
-      allow list: if isBootstrappedAdmin();
+      allow get: if isStaffOperator() && isValidRiderId(riderEmail);
+      allow list: if isBootstrappedAdmin() || isActiveEmployee();
 
-      allow create, update: if isAdmin() &&
+      allow create, update: if isStaffOperator() &&
                                isValidRiderId(riderEmail) &&
                                incoming().email == riderEmail &&
                                incoming().otp is string &&
@@ -670,7 +790,53 @@ service cloud.firestore {
                                (!('riderName' in incoming()) || (incoming().riderName is string && incoming().riderName.size() <= 80)) &&
                                incoming().createdAt is timestamp && incoming().createdAt <= request.time;
 
-      allow delete: if isAdmin() && isValidRiderId(riderEmail);
+      allow delete: if isStaffOperator() && isValidRiderId(riderEmail);
+    }
+
+    // Immutable Rider COD Cash Remittance Ledger (riders submit deposit proof; CEO/Authorized Employee verifies cash receipt)
+    match /cod_settlements/{settlementId} {
+      allow get: if isSignedIn() && isValidId(settlementId) && (
+        isStaffOperator() ||
+        (isApprovedRider() && existing().riderEmail == request.auth.token.email.lower())
+      );
+      allow list: if isSignedIn() && (
+        isBootstrappedAdmin() ||
+        isActiveEmployee() ||
+        (isApprovedRider() && existing().riderEmail == request.auth.token.email.lower())
+      );
+
+      allow create: if isApprovedRider() &&
+                       isValidId(settlementId) &&
+                       isValidCodSettlement(incoming()) &&
+                       incoming().riderEmail == request.auth.token.email.lower() &&
+                       incoming().status == 'PENDING_VERIFY' &&
+                       (!('verifiedBy' in incoming()) || incoming().verifiedBy == '') &&
+                       incoming().keys().hasAll([
+                         'riderEmail', 'riderName', 'amountInr', 'paymentMode',
+                         'referenceCode', 'orderIds', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'riderEmail', 'riderName', 'amountInr', 'paymentMode',
+                         'referenceCode', 'orderIds', 'status', 'verifiedBy', 'notes',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isStaffOperator() &&
+                       isValidId(settlementId) &&
+                       isValidCodSettlement(incoming()) &&
+                       existing().status == 'PENDING_VERIFY' &&
+                       incoming().status in ['VERIFIED', 'REJECTED'] &&
+                       incoming().verifiedBy == request.auth.uid &&
+                       incoming().riderEmail == existing().riderEmail &&
+                       incoming().amountInr == existing().amountInr &&
+                       incoming().orderIds == existing().orderIds &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'verifiedBy', 'notes', 'updatedAt']);
+
+      allow delete: if false;
     }
 
     // CEO Security Vault config with 2FA & persistent brute-force lockout (strictly Admin-only)

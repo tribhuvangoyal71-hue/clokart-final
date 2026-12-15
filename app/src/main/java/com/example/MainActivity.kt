@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.Home
@@ -41,13 +43,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -60,14 +65,19 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.auth.AuthPortalMode
 import com.example.auth.AuthScreen
+import com.example.auth.signOut
 import com.example.data.ClokartRepository
+import com.example.model.StaffRole
 import com.example.ui.screens.AiAssistantScreen
 import com.example.ui.screens.CartScreen
 import com.example.ui.screens.CategoriesScreen
 import com.example.ui.screens.CeoAdminScreen
 import com.example.ui.screens.CheckoutScreen
+import com.example.ui.screens.CustomerPhoneGateScreen
 import com.example.ui.screens.DeliveryPartnerScreen
+import com.example.ui.screens.EmployeeDeskScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.OrdersScreen
 import com.example.ui.screens.ProductDetailScreen
@@ -91,6 +101,7 @@ object ClokartRoutes {
     const val CHECKOUT = "checkout"
     const val PROFILE = "profile"
     const val CEO_ADMIN = "ceo_admin"
+    const val EMPLOYEE_DESK = "employee_desk"
     const val AI_ASSISTANT = "ai_assistant"
     const val DELIVERY_APP = "delivery_app"
 
@@ -126,6 +137,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun ClokartAppRoot() {
+    val context = LocalContext.current
     var currentUser by remember { mutableStateOf<FirebaseUser?>(Firebase.auth.currentUser) }
 
     DisposableEffect(Unit) {
@@ -139,6 +151,10 @@ fun ClokartAppRoot() {
     val user = currentUser
     if (user == null) {
         AuthScreen(
+            portalMode = AuthPortalMode.CUSTOMER,
+            onSwitchPortal = {
+                context.startActivity(Intent(context, DeliveryActivity::class.java))
+            },
             onAuthSuccess = { currentUser = Firebase.auth.currentUser }
         )
     } else {
@@ -150,6 +166,9 @@ fun ClokartAppRoot() {
 
 @Composable
 private fun ClokartAuthenticatedShell(user: FirebaseUser) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
     val viewModel: ClokartViewModel = viewModel(
         key = user.uid,
         factory = viewModelFactory {
@@ -182,12 +201,17 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
     val customerDeliveryOtps by viewModel.customerDeliveryOtps.collectAsStateWithLifecycle()
     val myRiderProfile by viewModel.myRiderProfile.collectAsStateWithLifecycle()
     val myDeliveryRequest by viewModel.myDeliveryRequest.collectAsStateWithLifecycle()
+    val myStaffProfile by viewModel.myStaffProfile.collectAsStateWithLifecycle()
+    val isAuthorizedEmployee by viewModel.isAuthorizedEmployee.collectAsStateWithLifecycle()
     val riderAssignedOrdersState by viewModel.riderAssignedOrdersState.collectAsStateWithLifecycle()
+    val riderCodSettlements by viewModel.riderCodSettlementsState.collectAsStateWithLifecycle()
     val adminProductsState by viewModel.adminProductsState.collectAsStateWithLifecycle()
     val adminOrdersState by viewModel.adminOrdersState.collectAsStateWithLifecycle()
     val adminDeliveryPartnersState by viewModel.adminDeliveryPartnersState.collectAsStateWithLifecycle()
     val adminDeliveryRequestsState by viewModel.adminDeliveryRequestsState.collectAsStateWithLifecycle()
     val adminActivationOtps by viewModel.adminActivationOtps.collectAsStateWithLifecycle()
+    val adminStaffEmployeesState by viewModel.adminStaffEmployeesState.collectAsStateWithLifecycle()
+    val staffCodSettlementsState by viewModel.staffCodSettlementsState.collectAsStateWithLifecycle()
     val adminLogsState by viewModel.adminLogsState.collectAsStateWithLifecycle()
     val merchantUpiSettings by viewModel.merchantUpiSettings.collectAsStateWithLifecycle()
     val aiMessages by aiViewModel.messages.collectAsStateWithLifecycle()
@@ -222,6 +246,32 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
         recentlyViewedIds.mapNotNull { id -> allProducts.firstOrNull { it.id == id } }
     }
     val userProfile = (userProfileState as? UiState.Success)?.data
+
+    if (userProfileState is UiState.Loading) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator()
+        }
+        return
+    }
+
+    if (userProfile == null || !userProfile.hasVerifiedPhone()) {
+        CustomerPhoneGateScreen(
+            currentUserId = viewModel.currentUserId,
+            currentUserEmail = viewModel.currentUserEmail,
+            currentUserName = viewModel.currentUserName,
+            existingProfile = userProfile,
+            isBusy = isBusy,
+            onSaveProfile = { profile -> viewModel.saveCustomerProfile(profile) },
+            onOpenDeliveryApp = {
+                context.startActivity(Intent(context, DeliveryActivity::class.java))
+            },
+            onSignOut = { signOut(credentialManager, scope) }
+        )
+        return
+    }
 
     val showPrimaryTabs = currentRoute in setOf(
         ClokartRoutes.HOME,
@@ -483,6 +533,8 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             currentUserEmail = viewModel.currentUserEmail,
                             currentUserName = viewModel.currentUserName,
                             isFounder = viewModel.isFounderAccount,
+                            isAuthorizedEmployee = isAuthorizedEmployee,
+                            employeeRoleLabel = myStaffProfile?.let { StaffRole.fromRaw(it.role).label }.orEmpty(),
                             isDeliveryRider = myRiderProfile?.active == true,
                             profileState = userProfileState,
                             isBusy = isBusy,
@@ -491,6 +543,7 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             onSaveProfile = { profile -> viewModel.saveCustomerProfile(profile) },
                             onStatusMessage = viewModel::showStatusMessage,
                             onOpenCeoPortal = { navController.navigate(ClokartRoutes.CEO_ADMIN) },
+                            onOpenEmployeeDesk = { navController.navigate(ClokartRoutes.EMPLOYEE_DESK) },
                             onOpenDeliveryApp = { navController.navigate(ClokartRoutes.DELIVERY_APP) }
                         )
                     }
@@ -508,6 +561,8 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             adminDeliveryPartnersState = adminDeliveryPartnersState,
                             adminDeliveryRequestsState = adminDeliveryRequestsState,
                             adminActivationOtps = adminActivationOtps,
+                            staffEmployeesState = adminStaffEmployeesState,
+                            codSettlementsState = staffCodSettlementsState,
                             adminLogsState = adminLogsState,
                             merchantUpiSettings = merchantUpiSettings,
                             isBusy = isBusy,
@@ -532,13 +587,41 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             onApproveRiderRequest = viewModel::adminApproveRiderRequest,
                             onRejectRiderRequest = viewModel::adminRejectRiderRequest,
                             onToggleDeliveryPartnerActive = viewModel::adminToggleDeliveryPartnerActive,
+                            onUpdateRiderCodLimit = viewModel::staffUpdateRiderCodLimit,
                             onDeleteDeliveryPartner = viewModel::adminDeleteDeliveryPartner,
                             onAssignOwnRider = viewModel::adminAssignOwnRider,
+                            onSaveStaffEmployee = viewModel::adminSaveStaffEmployee,
+                            onToggleStaffEmployeeActive = viewModel::adminToggleStaffEmployeeActive,
+                            onDeleteStaffEmployee = viewModel::adminDeleteStaffEmployee,
+                            onVerifyCodSettlement = viewModel::staffVerifyCodSettlement,
                             onOpenDeliveryApp = { navController.navigate(ClokartRoutes.DELIVERY_APP) },
                             onSaveMerchantUpi = viewModel::adminSaveMerchantUpiSettings,
                             onConfirmUpiPayment = viewModel::adminConfirmUpiPayment,
                             onHandleReturn = viewModel::adminHandleReturn,
                             onRestockCancelledOrder = viewModel::adminRestockCancelledOrder,
+                            onShowStatus = viewModel::showStatusMessage
+                        )
+                    }
+
+                    composable(ClokartRoutes.EMPLOYEE_DESK) {
+                        EmployeeDeskScreen(
+                            staffProfile = myStaffProfile,
+                            isFounder = viewModel.isFounderAccount,
+                            currentUserEmail = viewModel.currentUserEmail,
+                            ordersState = adminOrdersState,
+                            ridersState = adminDeliveryPartnersState,
+                            riderRequestsState = adminDeliveryRequestsState,
+                            activationOtps = adminActivationOtps,
+                            codSettlementsState = staffCodSettlementsState,
+                            isBusy = isBusy,
+                            onBack = { navController.popBackStack() },
+                            onApproveRiderRequest = viewModel::adminApproveRiderRequest,
+                            onRejectRiderRequest = viewModel::adminRejectRiderRequest,
+                            onIssueDirectRiderInvite = viewModel::adminIssueDirectRiderInvite,
+                            onToggleRiderActive = viewModel::adminToggleDeliveryPartnerActive,
+                            onUpdateRiderCodLimit = viewModel::staffUpdateRiderCodLimit,
+                            onAssignOwnRider = viewModel::adminAssignOwnRider,
+                            onVerifyCodSettlement = viewModel::staffVerifyCodSettlement,
                             onShowStatus = viewModel::showStatusMessage
                         )
                     }
@@ -551,13 +634,18 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             riderProfile = myRiderProfile,
                             myDeliveryRequest = myDeliveryRequest,
                             assignedOrdersState = riderAssignedOrdersState,
+                            codSettlements = riderCodSettlements,
+                            merchantUpiSettings = merchantUpiSettings,
                             isBusy = isBusy,
                             isStandaloneApp = false,
                             onBackToStore = { navController.popBackStack() },
                             onStartDelivery = viewModel::riderStartDelivery,
                             onCompleteDeliveryWithOtp = viewModel::riderCompleteDelivery,
                             onSubmitOnboardingRequest = viewModel::submitRiderOnboardingRequest,
-                            onVerifyOnboardingOtp = viewModel::verifyAndActivateRiderOtp,
+                            onVerifyOnboardingOtp = { otp, face, phone, emerg, id4 ->
+                                viewModel.verifyAndActivateRiderOtp(otp, face, phone, emerg, id4)
+                            },
+                            onSubmitCodSettlement = viewModel::riderSubmitCodSettlement,
                             onToggleOnline = viewModel::riderToggleOnlineStatus,
                             onShowStatus = viewModel::showStatusMessage
                         )

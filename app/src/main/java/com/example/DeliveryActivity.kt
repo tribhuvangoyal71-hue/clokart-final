@@ -30,6 +30,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.auth.AuthPortalMode
 import com.example.auth.AuthScreen
 import com.example.auth.signOut
 import com.example.data.ClokartRepository
@@ -78,6 +79,8 @@ private fun DeliveryAppRoot(onSwitchToStore: () -> Unit) {
     val user = currentUser
     if (user == null) {
         AuthScreen(
+            portalMode = AuthPortalMode.DELIVERY,
+            onSwitchPortal = onSwitchToStore,
             onAuthSuccess = { currentUser = Firebase.auth.currentUser }
         )
     } else {
@@ -122,6 +125,8 @@ private fun DeliveryAuthenticatedShell(
     val myRiderProfile by viewModel.myRiderProfile.collectAsStateWithLifecycle()
     val myDeliveryRequest by viewModel.myDeliveryRequest.collectAsStateWithLifecycle()
     val riderAssignedOrdersState by viewModel.riderAssignedOrdersState.collectAsStateWithLifecycle()
+    val riderCodSettlements by viewModel.riderCodSettlementsState.collectAsStateWithLifecycle()
+    val merchantUpiSettings by viewModel.merchantUpiSettings.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
 
@@ -146,6 +151,8 @@ private fun DeliveryAuthenticatedShell(
                 riderProfile = myRiderProfile,
                 myDeliveryRequest = myDeliveryRequest,
                 assignedOrdersState = riderAssignedOrdersState,
+                codSettlements = riderCodSettlements,
+                merchantUpiSettings = merchantUpiSettings,
                 isBusy = isBusy,
                 isStandaloneApp = true,
                 onBackToStore = onSwitchToStore,
@@ -153,7 +160,10 @@ private fun DeliveryAuthenticatedShell(
                 onStartDelivery = viewModel::riderStartDelivery,
                 onCompleteDeliveryWithOtp = viewModel::riderCompleteDelivery,
                 onSubmitOnboardingRequest = viewModel::submitRiderOnboardingRequest,
-                onVerifyOnboardingOtp = viewModel::verifyAndActivateRiderOtp,
+                onVerifyOnboardingOtp = { otp, face, phone, emerg, id4 ->
+                    viewModel.verifyAndActivateRiderOtp(otp, face, phone, emerg, id4)
+                },
+                onSubmitCodSettlement = viewModel::riderSubmitCodSettlement,
                 onToggleOnline = viewModel::riderToggleOnlineStatus,
                 onShowStatus = viewModel::showStatusMessage
             )

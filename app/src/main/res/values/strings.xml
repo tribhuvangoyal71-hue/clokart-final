@@ -25,5 +25,8 @@
     <string name="share_friends_title">Share with Friends &amp; Earn</string>
     <string name="referral_code_label">Your Referral Code</string>
     <string name="app_link_label">Trivokart App Link</string>
+    <string name="employee_desk_title">Employee Operations Desk</string>
+    <string name="customer_portal_title">Trivokart Customer Login</string>
+    <string name="delivery_portal_title">Trivokart Rider Login</string>
     <string name="error_generic">Something went wrong. Please try again.</string>
 </resources>

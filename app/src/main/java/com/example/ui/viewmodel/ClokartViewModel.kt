@@ -9,6 +9,8 @@ import com.example.model.AdminSecurityConfig
 import com.example.model.CartItem
 import com.example.model.ClokartCourierCatalog
 import com.example.model.ClokartPromotions
+import com.example.model.CodPaymentMode
+import com.example.model.CodSettlement
 import com.example.model.DeliveryPartner
 import com.example.model.DeliveryPartnerRequest
 import com.example.model.FOUNDER_EMAIL
@@ -18,6 +20,8 @@ import com.example.model.OrderReturnType
 import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
 import com.example.model.Product
+import com.example.model.StaffEmployee
+import com.example.model.StaffRole
 import com.example.model.StorePaymentSettings
 import com.example.model.UserProfile
 import com.example.security.AdminSecurityHelper
@@ -30,6 +34,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -151,6 +156,37 @@ class ClokartViewModel(
             MutableStateFlow<DeliveryPartnerRequest?>(null).asStateFlow()
         }
 
+    val myStaffProfile: StateFlow<StaffEmployee?> =
+        if (isEmailVerified && currentUserEmail.isNotBlank() && !isFounderAccount) {
+            repository.observeMyStaffEmployeeProfile(currentUserEmail)
+                .catch { emit(null) }
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                    initialValue = null
+                )
+        } else {
+            MutableStateFlow<StaffEmployee?>(null).asStateFlow()
+        }
+
+    val isAuthorizedEmployee: StateFlow<Boolean> =
+        myStaffProfile
+            .map { it != null && it.active }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = false
+            )
+
+    val canOperateFleet: StateFlow<Boolean> =
+        combine(_ceoVaultUnlocked, isAuthorizedEmployee) { unlocked, empActive ->
+            (isFounderAccount && unlocked) || empActive
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = false
+        )
+
     val riderAssignedOrdersState: StateFlow<UiState<List<Order>>> =
         myRiderProfile
             .flatMapLatest { rider ->
@@ -181,6 +217,22 @@ class ClokartViewModel(
                 initialValue = UiState.Loading
             )
 
+    val riderCodSettlementsState: StateFlow<List<CodSettlement>> =
+        myRiderProfile
+            .flatMapLatest { rider ->
+                if (rider != null && rider.active && currentUserEmail.isNotBlank()) {
+                    repository.observeRiderCodSettlements(currentUserEmail)
+                        .catch { emit(emptyList()) }
+                } else {
+                    flowOf(emptyList())
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyList()
+            )
+
     val merchantUpiSettings: StateFlow<StorePaymentSettings?> =
         repository.observeMerchantUpiSettings()
             .catch { emit(null) }
@@ -208,9 +260,9 @@ class ClokartViewModel(
             )
 
     val adminOrdersState: StateFlow<UiState<List<Order>>> =
-        _ceoVaultUnlocked
-            .flatMapLatest { unlocked ->
-                if (isFounderAccount && unlocked) {
+        canOperateFleet
+            .flatMapLatest { allowed ->
+                if (allowed) {
                     repository.observeAllOrdersForAdmin()
                         .map<List<Order>, UiState<List<Order>>> { UiState.Success(it) }
                         .catch { error -> emit(unwrapStreamError(error, "Failed to load store orders")) }
@@ -225,9 +277,9 @@ class ClokartViewModel(
             )
 
     val adminDeliveryPartnersState: StateFlow<UiState<List<DeliveryPartner>>> =
-        _ceoVaultUnlocked
-            .flatMapLatest { unlocked ->
-                if (isFounderAccount && unlocked) {
+        canOperateFleet
+            .flatMapLatest { allowed ->
+                if (allowed) {
                     repository.observeAllDeliveryPartners()
                         .map<List<DeliveryPartner>, UiState<List<DeliveryPartner>>> { UiState.Success(it) }
                         .catch { error -> emit(unwrapStreamError(error, "Failed to load delivery fleet")) }
@@ -242,9 +294,9 @@ class ClokartViewModel(
             )
 
     val adminDeliveryRequestsState: StateFlow<UiState<List<DeliveryPartnerRequest>>> =
-        _ceoVaultUnlocked
-            .flatMapLatest { unlocked ->
-                if (isFounderAccount && unlocked) {
+        canOperateFleet
+            .flatMapLatest { allowed ->
+                if (allowed) {
                     repository.observeAllDeliveryRequestsForAdmin()
                         .map<List<DeliveryPartnerRequest>, UiState<List<DeliveryPartnerRequest>>> { UiState.Success(it) }
                         .catch { error -> emit(unwrapStreamError(error, "Failed to load rider requests")) }
@@ -259,9 +311,9 @@ class ClokartViewModel(
             )
 
     val adminActivationOtps: StateFlow<Map<String, String>> =
-        _ceoVaultUnlocked
-            .flatMapLatest { unlocked ->
-                if (isFounderAccount && unlocked) {
+        canOperateFleet
+            .flatMapLatest { allowed ->
+                if (allowed) {
                     repository.observeAllActivationOtpsForAdmin()
                         .catch { emit(emptyMap()) }
                 } else {
@@ -272,6 +324,40 @@ class ClokartViewModel(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
                 initialValue = emptyMap()
+            )
+
+    val staffCodSettlementsState: StateFlow<UiState<List<CodSettlement>>> =
+        canOperateFleet
+            .flatMapLatest { allowed ->
+                if (allowed) {
+                    repository.observeAllCodSettlements()
+                        .map<List<CodSettlement>, UiState<List<CodSettlement>>> { UiState.Success(it) }
+                        .catch { error -> emit(unwrapStreamError(error, "Failed to load COD settlements")) }
+                } else {
+                    flowOf(UiState.Loading)
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
+    val adminStaffEmployeesState: StateFlow<UiState<List<StaffEmployee>>> =
+        _ceoVaultUnlocked
+            .flatMapLatest { unlocked ->
+                if (isFounderAccount && unlocked) {
+                    repository.observeAllStaffEmployees()
+                        .map<List<StaffEmployee>, UiState<List<StaffEmployee>>> { UiState.Success(it) }
+                        .catch { error -> emit(unwrapStreamError(error, "Failed to load authorized staff")) }
+                } else {
+                    flowOf(UiState.Loading)
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
             )
 
     val adminLogsState: StateFlow<UiState<List<AdminActivityLog>>> =
@@ -939,22 +1025,41 @@ class ClokartViewModel(
         }
     }
 
+    private fun hasFleetPermission(): Boolean =
+        isFounderAccount || isAuthorizedEmployee.value
+
+    private fun logIfCeo(actionType: String, targetId: String, summary: String) {
+        if (isFounderAccount) {
+            viewModelScope.launch {
+                repository.recordAdminLog(actionType, targetId, summary)
+            }
+        }
+    }
+
     fun adminSaveDeliveryPartner(
         name: String,
         email: String,
         phone: String,
         vehicle: String,
-        active: Boolean = true
+        active: Boolean = true,
+        codLimitInr: Double = DeliveryPartner.DEFAULT_RIDER_COD_LIMIT_INR
     ) {
-        if (!isFounderAccount) {
-            _statusBanner.value = "Only Founder Tribhuvan Goyal can manage delivery riders."
+        if (!hasFleetPermission()) {
+            _statusBanner.value = "Only CEO Tribhuvan Goyal or Authorized Employees can manage delivery riders."
             return
         }
         viewModelScope.launch {
             _isBusy.value = true
-            repository.saveDeliveryPartner(name, email, phone, vehicle, active)
+            repository.saveDeliveryPartner(
+                name = name,
+                email = email,
+                phone = phone,
+                vehicle = vehicle,
+                active = active,
+                codLimitInr = codLimitInr
+            )
                 .onSuccess {
-                    repository.recordAdminLog(
+                    logIfCeo(
                         actionType = "RIDER_SAVED",
                         targetId = email.trim().lowercase(),
                         summary = "Saved delivery partner ${name.trim()} (${email.trim().lowercase()})"
@@ -967,7 +1072,7 @@ class ClokartViewModel(
     }
 
     fun adminToggleDeliveryPartnerActive(partner: DeliveryPartner) {
-        if (!isFounderAccount) return
+        if (!hasFleetPermission()) return
         viewModelScope.launch {
             _isBusy.value = true
             val nextActive = !partner.active
@@ -976,10 +1081,14 @@ class ClokartViewModel(
                 email = partner.email,
                 phone = partner.phone,
                 vehicle = partner.vehicle,
-                active = nextActive
+                active = nextActive,
+                facePhotoBase64 = partner.facePhotoBase64,
+                emergencyPhone = partner.emergencyPhone,
+                idProofLast4 = partner.idProofLast4,
+                codLimitInr = partner.codLimitInr
             )
                 .onSuccess {
-                    repository.recordAdminLog(
+                    logIfCeo(
                         actionType = "RIDER_STATUS_TOGGLED",
                         targetId = partner.email,
                         summary = "${partner.name} marked ${if (nextActive) "Active" else "Paused"}"
@@ -987,6 +1096,24 @@ class ClokartViewModel(
                     _statusBanner.value = "${partner.name} is now ${if (nextActive) "Active" else "Paused"}"
                 }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Failed to update rider status" }
+            _isBusy.value = false
+        }
+    }
+
+    fun staffUpdateRiderCodLimit(partner: DeliveryPartner, newLimitInr: Double) {
+        if (!hasFleetPermission()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateRiderCodLimit(partner.email, newLimitInr)
+                .onSuccess {
+                    logIfCeo(
+                        actionType = "RIDER_COD_CAP_UPDATED",
+                        targetId = partner.email,
+                        summary = "Updated ${partner.name} COD cap to ₹${newLimitInr.toInt()}"
+                    )
+                    _statusBanner.value = "${partner.name} COD cash limit set to ₹${newLimitInr.toInt()}."
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to update COD cap" }
             _isBusy.value = false
         }
     }
@@ -1014,8 +1141,8 @@ class ClokartViewModel(
         rider: DeliveryPartner,
         estimatedDelivery: String
     ) {
-        if (!isFounderAccount) {
-            _statusBanner.value = "Only Founder Tribhuvan Goyal can assign delivery riders."
+        if (!hasFleetPermission()) {
+            _statusBanner.value = "Only CEO Tribhuvan Goyal or Authorized Employees can assign delivery riders."
             return
         }
         viewModelScope.launch {
@@ -1030,12 +1157,12 @@ class ClokartViewModel(
                 otpHash = otpHash
             )
                 .onSuccess {
-                    repository.recordAdminLog(
+                    logIfCeo(
                         actionType = "OWN_RIDER_ASSIGNED",
                         targetId = order.id,
                         summary = "Assigned #${order.id.takeLast(6).uppercase()} to ${rider.name} (${rider.email})"
                     )
-                    _statusBanner.value = "Assigned to ${rider.name}! Customer got 4-digit Delivery OTP."
+                    _statusBanner.value = "Assigned to ${rider.name}! Customer gets 4-digit OTP when rider confirms pickup."
                 }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Failed to assign delivery rider" }
             _isBusy.value = false
@@ -1043,16 +1170,34 @@ class ClokartViewModel(
     }
 
     fun riderStartDelivery(order: Order) {
-        val riderName = myRiderProfile.value?.name
+        val rider = myRiderProfile.value
+        val riderName = rider?.name
             ?.ifBlank { currentUserName }
             ?: currentUserName.ifBlank { "Trivokart Partner" }
+        val assignedList = (riderAssignedOrdersState.value as? UiState.Success)?.data.orEmpty()
+        val unsettledCodTotal = assignedList
+            .filter {
+                it.paymentMethod == PaymentMethod.COD.name &&
+                    it.status == OrderStatus.DELIVERED.name &&
+                    !it.codSettledToCompany
+            }
+            .sumOf { it.totalInr }
+        val codCap = rider?.codLimitInr ?: DeliveryPartner.DEFAULT_RIDER_COD_LIMIT_INR
+        if (rider != null &&
+            order.paymentMethod == PaymentMethod.COD.name &&
+            unsettledCodTotal >= codCap
+        ) {
+            _statusBanner.value =
+                "COD Account Paused! Deposit your collected ₹${unsettledCodTotal.toInt()} cash to Trivokart (limit ₹${codCap.toInt()}) before picking up new COD orders."
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
             repository.riderMarkOutForDelivery(order, riderName)
                 .onSuccess {
-                    _statusBanner.value = "Order #${order.id.takeLast(6).uppercase()} marked Out for Delivery!"
+                    _statusBanner.value = "Pickup confirmed! Customer's 4-digit Delivery OTP is now unlocked in their Trivokart app."
                 }
-                .onFailure { err -> _statusBanner.value = err.message ?: "Could not start delivery" }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Could not confirm pickup" }
             _isBusy.value = false
         }
     }
@@ -1065,7 +1210,11 @@ class ClokartViewModel(
             _isBusy.value = true
             repository.riderCompleteDeliveryWithOtp(order, enteredOtp, riderName)
                 .onSuccess {
-                    _statusBanner.value = "Order #${order.id.takeLast(6).uppercase()} delivered & OTP verified!"
+                    _statusBanner.value = if (order.paymentMethod == PaymentMethod.COD.name) {
+                        "Order #${order.id.takeLast(6).uppercase()} delivered! Please deposit ₹${order.totalInr.toInt()} COD cash to Trivokart."
+                    } else {
+                        "Order #${order.id.takeLast(6).uppercase()} delivered & OTP verified!"
+                    }
                 }
                 .onFailure { err -> _statusBanner.value = err.message ?: "OTP verification failed" }
             _isBusy.value = false
@@ -1076,7 +1225,10 @@ class ClokartViewModel(
         name: String,
         phone: String,
         vehicle: String,
-        city: String
+        city: String,
+        facePhotoBase64: String,
+        emergencyPhone: String,
+        idProofLast4: String
     ) {
         if (!isEmailVerified || currentUserEmail.isBlank()) {
             _statusBanner.value = "Please sign in with a verified Google account first."
@@ -1089,17 +1241,26 @@ class ClokartViewModel(
                 email = currentUserEmail,
                 phone = phone,
                 vehicle = vehicle,
-                city = city
+                city = city,
+                facePhotoBase64 = facePhotoBase64,
+                emergencyPhone = emergencyPhone,
+                idProofLast4 = idProofLast4
             )
                 .onSuccess {
-                    _statusBanner.value = "Application sent! Ask CEO Tribhuvan Goyal for your 6-digit Activation OTP."
+                    _statusBanner.value = "Application & Face Photo sent! Ask CEO or Authorized Employee for your 6-digit Login OTP."
                 }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Failed to submit application" }
             _isBusy.value = false
         }
     }
 
-    fun verifyAndActivateRiderOtp(enteredOtp: String) {
+    fun verifyAndActivateRiderOtp(
+        enteredOtp: String,
+        capturedFaceBase64: String = "",
+        phoneOverride: String = "",
+        emergencyPhoneOverride: String = "",
+        idLast4Override: String = ""
+    ) {
         val request = myDeliveryRequest.value
         if (request == null) {
             _statusBanner.value = "No pending rider application found for $currentUserEmail."
@@ -1107,9 +1268,16 @@ class ClokartViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            repository.activateDeliveryPartnerWithOtp(request, enteredOtp)
+            repository.activateDeliveryPartnerWithOtp(
+                request = request,
+                enteredOtp = enteredOtp,
+                capturedFaceBase64 = capturedFaceBase64,
+                phoneOverride = phoneOverride,
+                emergencyPhoneOverride = emergencyPhoneOverride,
+                idLast4Override = idLast4Override
+            )
                 .onSuccess {
-                    _statusBanner.value = "Welcome to Trivokart Delivery! Your rider account is now active."
+                    _statusBanner.value = "Welcome to Trivokart Delivery! Your verified rider account is active."
                 }
                 .onFailure { err -> _statusBanner.value = err.message ?: "OTP activation failed" }
             _isBusy.value = false
@@ -1134,9 +1302,64 @@ class ClokartViewModel(
         }
     }
 
+    fun riderSubmitCodSettlement(
+        amountInr: Double,
+        paymentMode: CodPaymentMode,
+        referenceCode: String,
+        orderIds: List<String>,
+        notes: String
+    ) {
+        val rider = myRiderProfile.value
+        if (rider == null || !rider.active) {
+            _statusBanner.value = "Only active riders can submit COD settlements."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.submitRiderCodSettlement(
+                rider = rider,
+                amountInr = amountInr,
+                paymentMode = paymentMode,
+                referenceCode = referenceCode,
+                orderIds = orderIds,
+                notes = notes
+            )
+                .onSuccess {
+                    _statusBanner.value = "COD deposit proof (₹${amountInr.toInt()}) submitted for Company verification!"
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Could not submit COD deposit" }
+            _isBusy.value = false
+        }
+    }
+
+    fun staffVerifyCodSettlement(settlement: CodSettlement, approve: Boolean, notes: String = "") {
+        if (!hasFleetPermission()) {
+            _statusBanner.value = "Only CEO or Authorized Employees can verify COD deposits."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.verifyCodSettlement(settlement, approve, notes)
+                .onSuccess {
+                    logIfCeo(
+                        actionType = if (approve) "COD_SETTLEMENT_VERIFIED" else "COD_SETTLEMENT_REJECTED",
+                        targetId = settlement.id,
+                        summary = "${if (approve) "Verified" else "Rejected"} ₹${settlement.amountInr.toInt()} COD from ${settlement.riderName} (${settlement.referenceCode})"
+                    )
+                    _statusBanner.value = if (approve) {
+                        "₹${settlement.amountInr.toInt()} COD settlement verified! Rider limit restored."
+                    } else {
+                        "COD deposit rejected — rider notified to re-verify."
+                    }
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Could not process COD verification" }
+            _isBusy.value = false
+        }
+    }
+
     fun adminApproveRiderRequest(request: DeliveryPartnerRequest) {
-        if (!isFounderAccount) {
-            _statusBanner.value = "Only Founder Tribhuvan Goyal can approve riders."
+        if (!hasFleetPermission()) {
+            _statusBanner.value = "Only CEO Tribhuvan Goyal or Authorized Employees can generate rider OTPs."
             return
         }
         viewModelScope.launch {
@@ -1145,12 +1368,12 @@ class ClokartViewModel(
             val otpHash = AdminSecurityHelper.hashOnboardingOtp(request.email, otp6)
             repository.approveDeliveryPartnerRequest(request, otp6, otpHash)
                 .onSuccess {
-                    repository.recordAdminLog(
+                    logIfCeo(
                         actionType = "RIDER_OTP_APPROVED",
                         targetId = request.email,
                         summary = "Issued 6-digit onboarding OTP for ${request.name} (${request.email})"
                     )
-                    _statusBanner.value = "OTP $otp6 generated for ${request.name}! Share it so they can start."
+                    _statusBanner.value = "OTP $otp6 generated for ${request.name}! Share it so they can log in."
                 }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Failed to approve rider request" }
             _isBusy.value = false
@@ -1158,12 +1381,12 @@ class ClokartViewModel(
     }
 
     fun adminRejectRiderRequest(request: DeliveryPartnerRequest, reason: String) {
-        if (!isFounderAccount) return
+        if (!hasFleetPermission()) return
         viewModelScope.launch {
             _isBusy.value = true
             repository.rejectDeliveryPartnerRequest(request.email, reason)
                 .onSuccess {
-                    repository.recordAdminLog(
+                    logIfCeo(
                         actionType = "RIDER_REQUEST_REJECTED",
                         targetId = request.email,
                         summary = "Declined rider request from ${request.name} (${request.email})"
@@ -1182,8 +1405,8 @@ class ClokartViewModel(
         vehicle: String,
         city: String
     ) {
-        if (!isFounderAccount) {
-            _statusBanner.value = "Only Founder Tribhuvan Goyal can issue rider OTP invites."
+        if (!hasFleetPermission()) {
+            _statusBanner.value = "Only CEO Tribhuvan Goyal or Authorized Employees can issue rider OTP invites."
             return
         }
         viewModelScope.launch {
@@ -1192,7 +1415,7 @@ class ClokartViewModel(
             val otpHash = AdminSecurityHelper.hashOnboardingOtp(email, otp6)
             repository.issueDirectRiderInviteOtp(name, email, phone, vehicle, city, otp6, otpHash)
                 .onSuccess {
-                    repository.recordAdminLog(
+                    logIfCeo(
                         actionType = "RIDER_OTP_INVITE",
                         targetId = email.trim().lowercase(),
                         summary = "Issued direct 6-digit OTP invite for ${name.trim()} (${email.trim().lowercase()})"
@@ -1200,6 +1423,76 @@ class ClokartViewModel(
                     _statusBanner.value = "OTP $otp6 created for ${name.trim()}! Share via WhatsApp/Call."
                 }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Failed to create rider OTP invite" }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminSaveStaffEmployee(
+        name: String,
+        email: String,
+        phone: String,
+        role: StaffRole,
+        active: Boolean = true
+    ) {
+        if (!isFounderAccount) {
+            _statusBanner.value = "Only Founder Tribhuvan Goyal can add or remove authorized employees."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.saveStaffEmployee(name, email, phone, role, active)
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "EMPLOYEE_SAVED",
+                        targetId = email.trim().lowercase(),
+                        summary = "Authorized employee ${name.trim()} (${email.trim().lowercase()}) as ${role.label}"
+                    )
+                    _statusBanner.value = "${name.trim()} authorized as ${role.label}!"
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to save employee" }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminToggleStaffEmployeeActive(employee: StaffEmployee) {
+        if (!isFounderAccount) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val nextActive = !employee.active
+            repository.saveStaffEmployee(
+                name = employee.name,
+                email = employee.email,
+                phone = employee.phone,
+                role = StaffRole.fromRaw(employee.role),
+                active = nextActive
+            )
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "EMPLOYEE_STATUS_TOGGLED",
+                        targetId = employee.email,
+                        summary = "Employee ${employee.name} marked ${if (nextActive) "Active" else "Paused"}"
+                    )
+                    _statusBanner.value = "${employee.name} access ${if (nextActive) "activated" else "paused"}."
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to update employee status" }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminDeleteStaffEmployee(employee: StaffEmployee) {
+        if (!isFounderAccount) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.deleteStaffEmployee(employee.email)
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "EMPLOYEE_REMOVED",
+                        targetId = employee.email,
+                        summary = "Removed employee authorization for ${employee.name} (${employee.email})"
+                    )
+                    _statusBanner.value = "Removed ${employee.name} from authorized employees."
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to remove employee" }
             _isBusy.value = false
         }
     }

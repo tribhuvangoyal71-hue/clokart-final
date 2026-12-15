@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.DirectionsBike
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Person
@@ -72,6 +73,8 @@ fun ProfileScreen(
     currentUserEmail: String,
     currentUserName: String,
     isFounder: Boolean,
+    isAuthorizedEmployee: Boolean = false,
+    employeeRoleLabel: String = "",
     isDeliveryRider: Boolean = false,
     profileState: UiState<UserProfile?>,
     isBusy: Boolean,
@@ -80,6 +83,7 @@ fun ProfileScreen(
     onSaveProfile: (UserProfile) -> Unit,
     onStatusMessage: (String) -> Unit = {},
     onOpenCeoPortal: () -> Unit,
+    onOpenEmployeeDesk: () -> Unit = {},
     onOpenDeliveryApp: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -220,6 +224,55 @@ fun ProfileScreen(
                             modifier = Modifier.fillMaxWidth().testTag("profile_ceo_portal_button")
                         ) {
                             Text("Open CEO Security Login")
+                        }
+                    }
+                }
+            }
+
+            if (isAuthorizedEmployee || isFounder) {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.Badge,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "Employee Operations Desk",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                                Text(
+                                    text = if (isAuthorizedEmployee && employeeRoleLabel.isNotBlank()) {
+                                        "$employeeRoleLabel • Issue Rider OTPs & Verify COD Cash"
+                                    } else {
+                                        "Company Staff Portal • Rider OTPs, Face KYC & COD Verification"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onOpenEmployeeDesk,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
+                            modifier = Modifier.fillMaxWidth().testTag("profile_employee_desk_button")
+                        ) {
+                            Text("Open Employee Desk (OTP & COD)")
                         }
                     }
                 }

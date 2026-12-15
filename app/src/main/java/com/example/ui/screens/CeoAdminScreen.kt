@@ -112,6 +112,7 @@ import com.example.model.AdminActivityLog
 import com.example.model.AdminSecurityConfig
 import com.example.model.ClokartCatalog
 import com.example.model.ClokartCourierCatalog
+import com.example.model.CodSettlement
 import com.example.model.DeliveryPartner
 import com.example.model.DeliveryPartnerRequest
 import com.example.model.FOUNDER_EMAIL
@@ -121,6 +122,8 @@ import com.example.model.OrderReturnType
 import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
 import com.example.model.Product
+import com.example.model.StaffEmployee
+import com.example.model.StaffRole
 import com.example.model.StorePaymentSettings
 import com.example.security.AdminSecurityHelper
 import com.example.ui.components.ProductVisualArtwork
@@ -152,6 +155,8 @@ fun CeoAdminScreen(
     adminDeliveryPartnersState: UiState<List<DeliveryPartner>> = UiState.Loading,
     adminDeliveryRequestsState: UiState<List<DeliveryPartnerRequest>> = UiState.Loading,
     adminActivationOtps: Map<String, String> = emptyMap(),
+    staffEmployeesState: UiState<List<StaffEmployee>> = UiState.Loading,
+    codSettlementsState: UiState<List<CodSettlement>> = UiState.Loading,
     adminLogsState: UiState<List<AdminActivityLog>> = UiState.Loading,
     merchantUpiSettings: StorePaymentSettings? = null,
     isBusy: Boolean,
@@ -176,8 +181,13 @@ fun CeoAdminScreen(
     onApproveRiderRequest: (DeliveryPartnerRequest) -> Unit = {},
     onRejectRiderRequest: (DeliveryPartnerRequest, String) -> Unit = { _, _ -> },
     onToggleDeliveryPartnerActive: (DeliveryPartner) -> Unit = {},
+    onUpdateRiderCodLimit: (DeliveryPartner, Double) -> Unit = { _, _ -> },
     onDeleteDeliveryPartner: (DeliveryPartner) -> Unit = {},
     onAssignOwnRider: (Order, DeliveryPartner, String) -> Unit = { _, _, _ -> },
+    onSaveStaffEmployee: (String, String, String, StaffRole) -> Unit = { _, _, _, _ -> },
+    onToggleStaffEmployeeActive: (StaffEmployee) -> Unit = {},
+    onDeleteStaffEmployee: (StaffEmployee) -> Unit = {},
+    onVerifyCodSettlement: (CodSettlement, Boolean, String) -> Unit = { _, _, _ -> },
     onOpenDeliveryApp: () -> Unit = {},
     onSaveMerchantUpi: (String, String, String) -> Unit = { _, _, _ -> },
     onConfirmUpiPayment: (Order) -> Unit = {},
@@ -309,6 +319,8 @@ fun CeoAdminScreen(
                                 ridersState = adminDeliveryPartnersState,
                                 riderRequestsState = adminDeliveryRequestsState,
                                 activationOtps = adminActivationOtps,
+                                staffEmployeesState = staffEmployeesState,
+                                codSettlementsState = codSettlementsState,
                                 isBusy = isBusy,
                                 onUpdateOrderStatus = onUpdateOrderStatus,
                                 onDispatchOrder = onDispatchOrder,
@@ -317,8 +329,13 @@ fun CeoAdminScreen(
                                 onApproveRiderRequest = onApproveRiderRequest,
                                 onRejectRiderRequest = onRejectRiderRequest,
                                 onToggleDeliveryPartnerActive = onToggleDeliveryPartnerActive,
+                                onUpdateRiderCodLimit = onUpdateRiderCodLimit,
                                 onDeleteDeliveryPartner = onDeleteDeliveryPartner,
                                 onAssignOwnRider = onAssignOwnRider,
+                                onSaveStaffEmployee = onSaveStaffEmployee,
+                                onToggleStaffEmployeeActive = onToggleStaffEmployeeActive,
+                                onDeleteStaffEmployee = onDeleteStaffEmployee,
+                                onVerifyCodSettlement = onVerifyCodSettlement,
                                 onOpenDeliveryApp = onOpenDeliveryApp,
                                 onConfirmUpiPayment = onConfirmUpiPayment,
                                 onHandleReturn = onHandleReturn,
@@ -817,6 +834,8 @@ private fun CeoOrdersTab(
     ridersState: UiState<List<DeliveryPartner>>,
     riderRequestsState: UiState<List<DeliveryPartnerRequest>>,
     activationOtps: Map<String, String>,
+    staffEmployeesState: UiState<List<StaffEmployee>>,
+    codSettlementsState: UiState<List<CodSettlement>>,
     isBusy: Boolean,
     onUpdateOrderStatus: (Order, OrderStatus, String) -> Unit,
     onDispatchOrder: (Order, String, String, String, String) -> Unit,
@@ -825,8 +844,13 @@ private fun CeoOrdersTab(
     onApproveRiderRequest: (DeliveryPartnerRequest) -> Unit,
     onRejectRiderRequest: (DeliveryPartnerRequest, String) -> Unit,
     onToggleDeliveryPartnerActive: (DeliveryPartner) -> Unit,
+    onUpdateRiderCodLimit: (DeliveryPartner, Double) -> Unit,
     onDeleteDeliveryPartner: (DeliveryPartner) -> Unit,
     onAssignOwnRider: (Order, DeliveryPartner, String) -> Unit,
+    onSaveStaffEmployee: (String, String, String, StaffRole) -> Unit,
+    onToggleStaffEmployeeActive: (StaffEmployee) -> Unit,
+    onDeleteStaffEmployee: (StaffEmployee) -> Unit,
+    onVerifyCodSettlement: (CodSettlement, Boolean, String) -> Unit,
     onOpenDeliveryApp: () -> Unit,
     onConfirmUpiPayment: (Order) -> Unit,
     onHandleReturn: (Order, String) -> Unit,
@@ -841,6 +865,7 @@ private fun CeoOrdersTab(
 
     val riders = (ridersState as? UiState.Success)?.data ?: emptyList()
     val riderRequests = (riderRequestsState as? UiState.Success)?.data ?: emptyList()
+    val codSettlements = (codSettlementsState as? UiState.Success)?.data ?: emptyList()
 
     when (ordersState) {
         is UiState.Loading -> {
@@ -855,6 +880,15 @@ private fun CeoOrdersTab(
         }
         is UiState.Success -> {
             val orders = ordersState.data
+            val unsettledCodByRider = remember(orders) {
+                orders.filter {
+                    it.assignedRiderEmail.isNotBlank() &&
+                        it.paymentMethod == PaymentMethod.COD.name &&
+                        it.status == OrderStatus.DELIVERED.name &&
+                        !it.codSettledToCompany
+                }.groupBy { it.assignedRiderEmail.trim().lowercase() }
+                    .mapValues { (_, list) -> list.sumOf { it.totalInr } }
+            }
             val upiPendingCount = remember(orders) { orders.count { it.paymentStatus == "UPI_VERIFY_PENDING" } }
             val toPackCount = remember(orders) {
                 orders.count {
@@ -890,14 +924,36 @@ private fun CeoOrdersTab(
                         riders = riders,
                         riderRequests = riderRequests,
                         activationOtps = activationOtps,
+                        unsettledCodByRider = unsettledCodByRider,
                         isBusy = isBusy,
                         onAddRiderClick = { showAddRiderDialog = true },
                         onOpenDeliveryApp = onOpenDeliveryApp,
                         onApproveRequest = onApproveRiderRequest,
                         onRejectRequest = { req -> rejectTargetRequest = req },
                         onToggleActive = onToggleDeliveryPartnerActive,
+                        onUpdateRiderCodLimit = onUpdateRiderCodLimit,
                         onDeleteRider = onDeleteDeliveryPartner,
                         onShowStatus = onShowStatus
+                    )
+                }
+
+                item {
+                    CodSettlementVerificationCard(
+                        settlements = codSettlements,
+                        unsettledCodByRider = unsettledCodByRider,
+                        riders = riders,
+                        isBusy = isBusy,
+                        onVerify = onVerifyCodSettlement
+                    )
+                }
+
+                item {
+                    EmployeeManagementCard(
+                        staffState = staffEmployeesState,
+                        isBusy = isBusy,
+                        onSaveEmployee = onSaveStaffEmployee,
+                        onToggleActive = onToggleStaffEmployeeActive,
+                        onDeleteEmployee = onDeleteStaffEmployee
                     )
                 }
 
@@ -1340,16 +1396,17 @@ private fun OwnDeliveryFleetCard(
     riders: List<DeliveryPartner>,
     riderRequests: List<DeliveryPartnerRequest>,
     activationOtps: Map<String, String>,
+    unsettledCodByRider: Map<String, Double>,
     isBusy: Boolean,
     onAddRiderClick: () -> Unit,
     onOpenDeliveryApp: () -> Unit,
     onApproveRequest: (DeliveryPartnerRequest) -> Unit,
     onRejectRequest: (DeliveryPartnerRequest) -> Unit,
     onToggleActive: (DeliveryPartner) -> Unit,
+    onUpdateRiderCodLimit: (DeliveryPartner, Double) -> Unit,
     onDeleteRider: (DeliveryPartner) -> Unit,
     onShowStatus: (String) -> Unit
 ) {
-    val context = LocalContext.current
     val activeCount = riders.count { it.active }
     val onlineCount = riders.count { it.active && it.online }
     val openRequests = remember(riderRequests) {
@@ -1420,203 +1477,41 @@ private fun OwnDeliveryFleetCard(
             if (openRequests.isNotEmpty()) {
                 HorizontalDivider()
                 Text(
-                    text = "Rider Onboarding Requests (${openRequests.size})",
+                    text = "Rider Onboarding & Face KYC (${openRequests.size})",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
                 openRequests.forEach { req ->
-                    val generatedOtp = activationOtps[req.email.trim().lowercase()].orEmpty()
-                    val isOtpIssued = req.status == "APPROVED_OTP_SENT"
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isOtpIssued) {
-                            MintContainer.copy(alpha = 0.65f)
-                        } else {
-                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
-                        },
-                        modifier = Modifier.fillMaxWidth().testTag("ceo_rider_req_${req.email}")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = req.name,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = if (isOtpIssued) "OTP READY" else "PENDING",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isOtpIssued) MintSuccess else MaterialTheme.colorScheme.secondary
-                                )
-                            }
-                            Text(
-                                text = "${req.email} • ${req.phone}",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                            Text(
-                                text = "${req.vehicle} • ${req.city}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-
-                            if (isOtpIssued) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "6-Digit OTP: ${generatedOtp.ifBlank { "Issued" }}",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = MintSuccess
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        if (generatedOtp.isNotBlank()) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    copyTextToClipboard(context, "Trivokart Rider OTP", generatedOtp)
-                                                    onShowStatus("Copied OTP $generatedOtp")
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                                shape = RoundedCornerShape(8.dp)
-                                            ) {
-                                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("Copy", style = MaterialTheme.typography.labelSmall)
-                                            }
-                                            Button(
-                                                onClick = {
-                                                    val shareMsg = "Hi ${req.name}, CEO $FOUNDER_NAME approved you for Trivokart Delivery! Open the Trivokart Delivery app, sign in with ${req.email} and enter your 6-digit Activation OTP: $generatedOtp"
-                                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                                        type = "text/plain"
-                                                        putExtra(Intent.EXTRA_TEXT, shareMsg)
-                                                    }
-                                                    try {
-                                                        context.startActivity(Intent.createChooser(shareIntent, "Send Rider OTP"))
-                                                    } catch (_: ActivityNotFoundException) {
-                                                        copyTextToClipboard(context, "Trivokart Rider OTP", shareMsg)
-                                                        onShowStatus("Share message copied!")
-                                                    }
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                                shape = RoundedCornerShape(8.dp),
-                                                colors = ButtonDefaults.buttonColors(containerColor = MintSuccess)
-                                            ) {
-                                                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(14.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("Share OTP", style = MaterialTheme.typography.labelSmall)
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = { onApproveRequest(req) },
-                                        enabled = !isBusy,
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = MintSuccess),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.weight(1f).testTag("ceo_approve_rider_${req.email}")
-                                    ) {
-                                        Text("Approve & Send OTP", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                    OutlinedButton(
-                                        onClick = { onRejectRequest(req) },
-                                        enabled = !isBusy,
-                                        shape = RoundedCornerShape(10.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.testTag("ceo_reject_rider_${req.email}")
-                                    ) {
-                                        Text("Decline", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    StaffRiderOtpRequestCard(
+                        req = req,
+                        generatedOtp = activationOtps[req.email.trim().lowercase()].orEmpty(),
+                        isBusy = isBusy,
+                        onApprove = { onApproveRequest(req) },
+                        onReject = { onRejectRequest(req) },
+                        onShowStatus = onShowStatus
+                    )
                 }
             }
 
             if (riders.isEmpty()) {
                 Text(
-                    text = "No active riders yet. Anyone can apply via Trivokart Delivery and start as soon as you approve them with a 6-digit OTP.",
+                    text = "No active riders yet. Riders upload Face KYC & enter a 6-digit OTP issued by you or an authorized employee.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
                 HorizontalDivider()
                 riders.forEach { rider ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "${rider.name} (${rider.vehicle})",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = if (rider.active && rider.online) {
-                                        MintContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant
-                                    }
-                                ) {
-                                    Text(
-                                        text = when {
-                                            !rider.active -> "Paused"
-                                            rider.online -> "Online"
-                                            else -> "Offline"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (rider.active && rider.online) MintSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "${rider.email} • ${rider.phone}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = rider.active,
-                            onCheckedChange = { onToggleActive(rider) },
-                            enabled = !isBusy
-                        )
-                        IconButton(
-                            onClick = { onDeleteRider(rider) },
-                            enabled = !isBusy,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Delete,
-                                contentDescription = "Remove Rider ${rider.name}",
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
+                    FleetRiderKycRow(
+                        rider = rider,
+                        unsettledCodInr = unsettledCodByRider[rider.email.trim().lowercase()] ?: 0.0,
+                        isBusy = isBusy,
+                        canDelete = true,
+                        onToggleActive = { onToggleActive(rider) },
+                        onUpdateCodLimit = { newCap -> onUpdateRiderCodLimit(rider, newCap) },
+                        onDelete = { onDeleteRider(rider) }
+                    )
                 }
             }
         }
