@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,19 +24,26 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AssignmentReturn
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DirectionsBike
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LocalShipping
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Pin
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -48,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -55,7 +66,10 @@ import com.example.model.Order
 import com.example.model.OrderReturnType
 import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
+import com.example.ui.components.copyTextToClipboard
 import com.example.ui.components.formatInr
+import com.example.ui.theme.AmberContainer
+import com.example.ui.theme.AmberOnContainer
 import com.example.ui.theme.MintContainer
 import com.example.ui.theme.MintSuccess
 import com.example.ui.viewmodel.UiState
@@ -74,9 +88,11 @@ private val quickReturnReasons = listOf(
 fun OrdersScreen(
     ordersState: UiState<List<Order>>,
     isBusy: Boolean,
+    customerDeliveryOtps: Map<String, String> = emptyMap(),
     onCancelOrder: (String) -> Unit,
     onRequestReturn: (String, OrderReturnType, String) -> Unit = { _, _, _ -> },
     onExploreCatalog: () -> Unit,
+    onStatusMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var returnDialogOrder by remember { mutableStateOf<Order?>(null) }
@@ -150,9 +166,11 @@ fun OrdersScreen(
                 items(orders, key = { it.id }) { order ->
                     OrderTrackingCard(
                         order = order,
+                        deliveryOtp = customerDeliveryOtps[order.id].orEmpty(),
                         isBusy = isBusy,
                         onCancel = { onCancelOrder(order.id) },
-                        onOpenReturnDialog = { returnDialogOrder = order }
+                        onOpenReturnDialog = { returnDialogOrder = order },
+                        onStatusMessage = onStatusMessage
                     )
                 }
             }
@@ -176,10 +194,13 @@ fun OrdersScreen(
 @Composable
 private fun OrderTrackingCard(
     order: Order,
+    deliveryOtp: String,
     isBusy: Boolean,
     onCancel: () -> Unit,
-    onOpenReturnDialog: () -> Unit
+    onOpenReturnDialog: () -> Unit,
+    onStatusMessage: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val status = OrderStatus.fromRaw(order.status)
     val payment = PaymentMethod.fromRaw(order.paymentMethod)
     val dateStr = formatOrderDate(order.createdAt)
@@ -287,6 +308,197 @@ private fun OrderTrackingCard(
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(10.dp)
                     )
+                }
+            }
+
+            if (order.courierPartner.isNotBlank() || order.awbNumber.isNotBlank() || order.estimatedDelivery.isNotBlank()) {
+                Surface(
+                    color = MintContainer.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("order_courier_card_${order.id}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.LocalShipping,
+                                    contentDescription = "Courier Partner",
+                                    tint = MintSuccess,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = order.courierPartner.ifBlank { "Trivokart Express" },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MintSuccess
+                                    )
+                                    if (order.estimatedDelivery.isNotBlank()) {
+                                        Text(
+                                            text = "Estimated Delivery: ${order.estimatedDelivery}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                            if (order.awbNumber.isNotBlank()) {
+                                IconButton(
+                                    onClick = {
+                                        copyTextToClipboard(context, "AWB Tracking Number", order.awbNumber)
+                                        onStatusMessage("AWB ${order.awbNumber} copied!")
+                                    },
+                                    modifier = Modifier.size(48.dp).testTag("order_copy_awb_${order.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy AWB Number",
+                                        tint = MintSuccess,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (order.awbNumber.isNotBlank()) {
+                            Text(
+                                text = "Tracking AWB: ${order.awbNumber}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+
+                        if (order.assignedRiderName.isNotBlank()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DirectionsBike,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Column {
+                                            Text(
+                                                text = "Delivery Partner: ${order.assignedRiderName}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            if (order.assignedRiderPhone.isNotBlank()) {
+                                                Text(
+                                                    text = order.assignedRiderPhone,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (order.assignedRiderPhone.isNotBlank()) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                try {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(order.assignedRiderPhone)}"))
+                                                    )
+                                                } catch (_: ActivityNotFoundException) {
+                                                    onStatusMessage("No phone dialer available.")
+                                                }
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Call", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (deliveryOtp.isNotBlank() && status != OrderStatus.DELIVERED && status != OrderStatus.CANCELLED) {
+                            Surface(
+                                color = AmberContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("order_delivery_otp_${order.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Pin,
+                                        contentDescription = null,
+                                        tint = AmberOnContainer,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Doorstep Delivery OTP: $deliveryOtp",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AmberOnContainer
+                                        )
+                                        Text(
+                                            text = "Share this 4-digit OTP only when your Trivokart partner hands over the parcel.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = AmberOnContainer
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (order.trackingUrl.startsWith("https://")) {
+                            Button(
+                                onClick = {
+                                    try {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(order.trackingUrl))
+                                        )
+                                    } catch (_: ActivityNotFoundException) {
+                                        onStatusMessage("No browser app found to open live tracking.")
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MintSuccess),
+                                modifier = Modifier.fillMaxWidth().testTag("order_track_live_${order.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.OpenInNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Track Live Parcel")
+                            }
+                        }
+                    }
                 }
             }
 

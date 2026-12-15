@@ -9,6 +9,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,17 +39,23 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DirectionsBike
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Inventory
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.LocalShipping
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.Pin
 import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -103,11 +111,15 @@ import com.example.auth.reauthenticateFounderWithGoogle
 import com.example.model.AdminActivityLog
 import com.example.model.AdminSecurityConfig
 import com.example.model.ClokartCatalog
+import com.example.model.ClokartCourierCatalog
+import com.example.model.DeliveryPartner
+import com.example.model.DeliveryPartnerRequest
 import com.example.model.FOUNDER_EMAIL
 import com.example.model.FOUNDER_NAME
 import com.example.model.Order
 import com.example.model.OrderReturnType
 import com.example.model.OrderStatus
+import com.example.model.PaymentMethod
 import com.example.model.Product
 import com.example.model.StorePaymentSettings
 import com.example.security.AdminSecurityHelper
@@ -137,6 +149,9 @@ fun CeoAdminScreen(
     adminSecurityConfig: AdminSecurityConfig?,
     adminProductsState: UiState<List<Product>>,
     adminOrdersState: UiState<List<Order>>,
+    adminDeliveryPartnersState: UiState<List<DeliveryPartner>> = UiState.Loading,
+    adminDeliveryRequestsState: UiState<List<DeliveryPartnerRequest>> = UiState.Loading,
+    adminActivationOtps: Map<String, String> = emptyMap(),
     adminLogsState: UiState<List<AdminActivityLog>> = UiState.Loading,
     merchantUpiSettings: StorePaymentSettings? = null,
     isBusy: Boolean,
@@ -155,6 +170,15 @@ fun CeoAdminScreen(
     onDeleteProduct: (Product) -> Unit,
     onSeedCatalog: () -> Unit,
     onUpdateOrderStatus: (Order, OrderStatus, String) -> Unit,
+    onDispatchOrder: (Order, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
+    onSaveDeliveryPartner: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onIssueDirectRiderInvite: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
+    onApproveRiderRequest: (DeliveryPartnerRequest) -> Unit = {},
+    onRejectRiderRequest: (DeliveryPartnerRequest, String) -> Unit = { _, _ -> },
+    onToggleDeliveryPartnerActive: (DeliveryPartner) -> Unit = {},
+    onDeleteDeliveryPartner: (DeliveryPartner) -> Unit = {},
+    onAssignOwnRider: (Order, DeliveryPartner, String) -> Unit = { _, _, _ -> },
+    onOpenDeliveryApp: () -> Unit = {},
     onSaveMerchantUpi: (String, String, String) -> Unit = { _, _, _ -> },
     onConfirmUpiPayment: (Order) -> Unit = {},
     onHandleReturn: (Order, String) -> Unit = { _, _ -> },
@@ -282,11 +306,24 @@ fun CeoAdminScreen(
                             )
                             1 -> CeoOrdersTab(
                                 ordersState = adminOrdersState,
+                                ridersState = adminDeliveryPartnersState,
+                                riderRequestsState = adminDeliveryRequestsState,
+                                activationOtps = adminActivationOtps,
                                 isBusy = isBusy,
                                 onUpdateOrderStatus = onUpdateOrderStatus,
+                                onDispatchOrder = onDispatchOrder,
+                                onSaveDeliveryPartner = onSaveDeliveryPartner,
+                                onIssueDirectRiderInvite = onIssueDirectRiderInvite,
+                                onApproveRiderRequest = onApproveRiderRequest,
+                                onRejectRiderRequest = onRejectRiderRequest,
+                                onToggleDeliveryPartnerActive = onToggleDeliveryPartnerActive,
+                                onDeleteDeliveryPartner = onDeleteDeliveryPartner,
+                                onAssignOwnRider = onAssignOwnRider,
+                                onOpenDeliveryApp = onOpenDeliveryApp,
                                 onConfirmUpiPayment = onConfirmUpiPayment,
                                 onHandleReturn = onHandleReturn,
-                                onRestockCancelledOrder = onRestockCancelledOrder
+                                onRestockCancelledOrder = onRestockCancelledOrder,
+                                onShowStatus = onShowStatus
                             )
                             2 -> CeoIncomeTab(
                                 ordersState = adminOrdersState,
@@ -777,12 +814,34 @@ private fun CeoInventoryTab(
 @Composable
 private fun CeoOrdersTab(
     ordersState: UiState<List<Order>>,
+    ridersState: UiState<List<DeliveryPartner>>,
+    riderRequestsState: UiState<List<DeliveryPartnerRequest>>,
+    activationOtps: Map<String, String>,
     isBusy: Boolean,
     onUpdateOrderStatus: (Order, OrderStatus, String) -> Unit,
+    onDispatchOrder: (Order, String, String, String, String) -> Unit,
+    onSaveDeliveryPartner: (String, String, String, String) -> Unit,
+    onIssueDirectRiderInvite: (String, String, String, String, String) -> Unit,
+    onApproveRiderRequest: (DeliveryPartnerRequest) -> Unit,
+    onRejectRiderRequest: (DeliveryPartnerRequest, String) -> Unit,
+    onToggleDeliveryPartnerActive: (DeliveryPartner) -> Unit,
+    onDeleteDeliveryPartner: (DeliveryPartner) -> Unit,
+    onAssignOwnRider: (Order, DeliveryPartner, String) -> Unit,
+    onOpenDeliveryApp: () -> Unit,
     onConfirmUpiPayment: (Order) -> Unit,
     onHandleReturn: (Order, String) -> Unit,
-    onRestockCancelledOrder: (Order) -> Unit
+    onRestockCancelledOrder: (Order) -> Unit,
+    onShowStatus: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    var selectedFilter by remember { mutableStateOf("ALL") }
+    var dispatchTargetOrder by remember { mutableStateOf<Order?>(null) }
+    var showAddRiderDialog by remember { mutableStateOf(false) }
+    var rejectTargetRequest by remember { mutableStateOf<DeliveryPartnerRequest?>(null) }
+
+    val riders = (ridersState as? UiState.Success)?.data ?: emptyList()
+    val riderRequests = (riderRequestsState as? UiState.Success)?.data ?: emptyList()
+
     when (ordersState) {
         is UiState.Loading -> {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -796,11 +855,29 @@ private fun CeoOrdersTab(
         }
         is UiState.Success -> {
             val orders = ordersState.data
-            if (orders.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Text("No customer orders placed yet.", style = MaterialTheme.typography.titleMedium)
+            val upiPendingCount = remember(orders) { orders.count { it.paymentStatus == "UPI_VERIFY_PENDING" } }
+            val toPackCount = remember(orders) {
+                orders.count {
+                    val s = OrderStatus.fromRaw(it.status)
+                    s == OrderStatus.PLACED || s == OrderStatus.PACKING
                 }
-                return
+            }
+            val shippedCount = remember(orders) { orders.count { OrderStatus.fromRaw(it.status) == OrderStatus.SHIPPED } }
+            val returnsCount = remember(orders) { orders.count { OrderStatus.fromRaw(it.status).isReturnLifecycle() } }
+            val deliveredCount = remember(orders) { orders.count { OrderStatus.fromRaw(it.status) == OrderStatus.DELIVERED } }
+
+            val filteredOrders = remember(orders, selectedFilter) {
+                when (selectedFilter) {
+                    "UPI_PENDING" -> orders.filter { it.paymentStatus == "UPI_VERIFY_PENDING" }
+                    "TO_PACK" -> orders.filter {
+                        val s = OrderStatus.fromRaw(it.status)
+                        s == OrderStatus.PLACED || s == OrderStatus.PACKING
+                    }
+                    "SHIPPED" -> orders.filter { OrderStatus.fromRaw(it.status) == OrderStatus.SHIPPED }
+                    "RETURNS" -> orders.filter { OrderStatus.fromRaw(it.status).isReturnLifecycle() }
+                    "DELIVERED" -> orders.filter { OrderStatus.fromRaw(it.status) == OrderStatus.DELIVERED }
+                    else -> orders
+                }
             }
 
             LazyColumn(
@@ -808,7 +885,84 @@ private fun CeoOrdersTab(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(orders, key = { it.id }) { order ->
+                item {
+                    OwnDeliveryFleetCard(
+                        riders = riders,
+                        riderRequests = riderRequests,
+                        activationOtps = activationOtps,
+                        isBusy = isBusy,
+                        onAddRiderClick = { showAddRiderDialog = true },
+                        onOpenDeliveryApp = onOpenDeliveryApp,
+                        onApproveRequest = onApproveRiderRequest,
+                        onRejectRequest = { req -> rejectTargetRequest = req },
+                        onToggleActive = onToggleDeliveryPartnerActive,
+                        onDeleteRider = onDeleteDeliveryPartner,
+                        onShowStatus = onShowStatus
+                    )
+                }
+
+                if (orders.isNotEmpty()) {
+                    item {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val filterOptions = listOf(
+                                "ALL" to "All (${orders.size})",
+                                "UPI_PENDING" to "Verify UPI ($upiPendingCount)",
+                                "TO_PACK" to "To Pack ($toPackCount)",
+                                "SHIPPED" to "Shipped ($shippedCount)",
+                                "RETURNS" to "Returns ($returnsCount)",
+                                "DELIVERED" to "Delivered ($deliveredCount)"
+                            )
+                            items(filterOptions) { (key, label) ->
+                                FilterChip(
+                                    selected = selectedFilter == key,
+                                    onClick = { selectedFilter = key },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("ceo_order_filter_$key")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (orders.isEmpty()) {
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "No customer orders placed yet.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                } else if (filteredOrders.isEmpty()) {
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "No orders in this filter right now.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                items(filteredOrders, key = { it.id }) { order ->
                     val status = OrderStatus.fromRaw(order.status)
                     Card(
                         shape = RoundedCornerShape(18.dp),
@@ -820,12 +974,14 @@ private fun CeoOrdersTab(
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = "#${order.id.takeLast(6).uppercase()} • ${order.customerName}",
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 Text(
                                     text = formatInr(order.totalInr),
@@ -838,6 +994,11 @@ private fun CeoOrdersTab(
                                 text = "${order.customerPhone} • ${order.shippingAddress}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = order.items.joinToString(", ") { "${it.quantity}x ${it.productName} (${it.selectedSize})" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
                                 text = "Status: ${status.label} • Payment: ${order.paymentMethod} (${order.paymentStatus})",
@@ -856,6 +1017,70 @@ private fun CeoOrdersTab(
                                     color = MaterialTheme.colorScheme.secondary,
                                     fontWeight = FontWeight.Bold
                                 )
+                            }
+
+                            if (order.courierPartner.isNotBlank() || order.awbNumber.isNotBlank() || order.estimatedDelivery.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MintContainer.copy(alpha = 0.55f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.LocalShipping,
+                                            contentDescription = null,
+                                            tint = MintSuccess,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = buildString {
+                                                    append(order.courierPartner.ifBlank { "Courier Assigned" })
+                                                    if (order.estimatedDelivery.isNotBlank()) {
+                                                        append(" • ETA: ${order.estimatedDelivery}")
+                                                    }
+                                                },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MintSuccess
+                                            )
+                                            if (order.assignedRiderName.isNotBlank()) {
+                                                Text(
+                                                    text = "Rider: ${order.assignedRiderName} • ${order.assignedRiderPhone}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            if (order.awbNumber.isNotBlank()) {
+                                                Text(
+                                                    text = "AWB: ${order.awbNumber}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                        }
+                                        if (order.awbNumber.isNotBlank()) {
+                                            IconButton(
+                                                onClick = {
+                                                    copyTextToClipboard(context, "AWB Tracking", order.awbNumber)
+                                                    onShowStatus("Copied AWB ${order.awbNumber}")
+                                                },
+                                                modifier = Modifier.size(40.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.ContentCopy,
+                                                    contentDescription = "Copy AWB",
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             if (order.paymentStatus == "UPI_VERIFY_PENDING") {
@@ -945,29 +1170,71 @@ private fun CeoOrdersTab(
 
                             if (status in setOf(OrderStatus.PLACED, OrderStatus.PACKING, OrderStatus.SHIPPED, OrderStatus.DELIVERED)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    listOf(
-                                        OrderStatus.PACKING to "Mark Packing",
-                                        OrderStatus.SHIPPED to "Mark Shipped",
-                                        OrderStatus.DELIVERED to "Mark Delivered"
-                                    ).forEach { (targetStatus, btnLabel) ->
-                                        val isCurrent = status == targetStatus
-                                        OutlinedButton(
-                                            onClick = {
-                                                val note = when (targetStatus) {
-                                                    OrderStatus.PACKING -> "Packed & quality checked by Trivokart team"
-                                                    OrderStatus.SHIPPED -> "Shipped via Trivokart Express Courier"
-                                                    OrderStatus.DELIVERED -> "Delivered successfully to customer"
-                                                    else -> "Updated by Trivokart CEO"
-                                                }
-                                                onUpdateOrderStatus(order, targetStatus, note)
-                                            },
-                                            enabled = !isBusy && !isCurrent,
-                                            shape = RoundedCornerShape(10.dp),
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Text(btnLabel, style = MaterialTheme.typography.labelSmall)
-                                        }
+                                    OutlinedButton(
+                                        onClick = {
+                                            copyTextToClipboard(
+                                                context,
+                                                "Trivokart Label",
+                                                ClokartCourierCatalog.formatShippingLabel(order)
+                                            )
+                                            onShowStatus("Shipping label copied! Paste into Shiprocket or Delhivery.")
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f).testTag("ceo_copy_label_${order.id}")
+                                    ) {
+                                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Copy Label", style = MaterialTheme.typography.labelSmall)
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            onUpdateOrderStatus(
+                                                order,
+                                                OrderStatus.PACKING,
+                                                "Packed & quality checked by Trivokart team"
+                                            )
+                                        },
+                                        enabled = !isBusy && status != OrderStatus.PACKING,
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Packing", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Button(
+                                        onClick = { dispatchTargetOrder = order },
+                                        enabled = !isBusy && status != OrderStatus.DELIVERED,
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f).testTag("ceo_dispatch_button_${order.id}")
+                                    ) {
+                                        Icon(Icons.Rounded.LocalShipping, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = if (status == OrderStatus.SHIPPED) "Edit AWB / Courier" else "Ship & Add AWB",
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            onUpdateOrderStatus(
+                                                order,
+                                                OrderStatus.DELIVERED,
+                                                "Delivered successfully to customer"
+                                            )
+                                        },
+                                        enabled = !isBusy && status != OrderStatus.DELIVERED,
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Mark Delivered", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                             } else if (status == OrderStatus.CANCELLED && !order.trackingNote.contains("restocked", ignoreCase = true)) {
@@ -986,6 +1253,855 @@ private fun CeoOrdersTab(
             }
         }
     }
+
+    val targetOrder = dispatchTargetOrder
+    if (targetOrder != null) {
+        DispatchOrderDialog(
+            order = targetOrder,
+            riders = riders,
+            isBusy = isBusy,
+            onDismiss = { dispatchTargetOrder = null },
+            onShowStatus = onShowStatus,
+            onOpenAddRider = {
+                dispatchTargetOrder = null
+                showAddRiderDialog = true
+            },
+            onAssignOwnRider = { rider, eta ->
+                onAssignOwnRider(targetOrder, rider, eta)
+                dispatchTargetOrder = null
+            },
+            onDispatch = { partner, awb, url, eta ->
+                onDispatchOrder(targetOrder, partner, awb, url, eta)
+                dispatchTargetOrder = null
+            }
+        )
+    }
+
+    if (showAddRiderDialog) {
+        AddDeliveryPartnerDialog(
+            isBusy = isBusy,
+            onDismiss = { showAddRiderDialog = false },
+            onSaveDirect = { name, email, phone, vehicle ->
+                onSaveDeliveryPartner(name, email, phone, vehicle)
+                showAddRiderDialog = false
+            },
+            onIssueOtpInvite = { name, email, phone, vehicle, city ->
+                onIssueDirectRiderInvite(name, email, phone, vehicle, city)
+                showAddRiderDialog = false
+            }
+        )
+    }
+
+    val rejectTarget = rejectTargetRequest
+    if (rejectTarget != null) {
+        var rejectReason by remember(rejectTarget.email) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { rejectTargetRequest = null },
+            title = { Text("Decline Rider Request") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Decline delivery application from ${rejectTarget.name} (${rejectTarget.email})?",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = rejectReason,
+                        onValueChange = { rejectReason = it.take(200) },
+                        label = { Text("Reason (Optional)") },
+                        placeholder = { Text("e.g. Zone currently full") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRejectRiderRequest(rejectTarget, rejectReason)
+                        rejectTargetRequest = null
+                    },
+                    enabled = !isBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Decline")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { rejectTargetRequest = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun OwnDeliveryFleetCard(
+    riders: List<DeliveryPartner>,
+    riderRequests: List<DeliveryPartnerRequest>,
+    activationOtps: Map<String, String>,
+    isBusy: Boolean,
+    onAddRiderClick: () -> Unit,
+    onOpenDeliveryApp: () -> Unit,
+    onApproveRequest: (DeliveryPartnerRequest) -> Unit,
+    onRejectRequest: (DeliveryPartnerRequest) -> Unit,
+    onToggleActive: (DeliveryPartner) -> Unit,
+    onDeleteRider: (DeliveryPartner) -> Unit,
+    onShowStatus: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val activeCount = riders.count { it.active }
+    val onlineCount = riders.count { it.active && it.online }
+    val openRequests = remember(riderRequests) {
+        riderRequests.filter { it.status == "PENDING" || it.status == "APPROVED_OTP_SENT" }
+    }
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DirectionsBike,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Column {
+                        Text(
+                            text = "Trivokart Delivery (Own Fleet)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "$activeCount active ($onlineCount online) • ${openRequests.size} request(s)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onAddRiderClick,
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f).testTag("ceo_add_rider_button")
+                ) {
+                    Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add / OTP Invite", style = MaterialTheme.typography.labelMedium)
+                }
+                OutlinedButton(
+                    onClick = onOpenDeliveryApp,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f).testTag("ceo_open_delivery_app_button")
+                ) {
+                    Icon(Icons.Rounded.DirectionsBike, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Delivery App", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            if (openRequests.isNotEmpty()) {
+                HorizontalDivider()
+                Text(
+                    text = "Rider Onboarding Requests (${openRequests.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                openRequests.forEach { req ->
+                    val generatedOtp = activationOtps[req.email.trim().lowercase()].orEmpty()
+                    val isOtpIssued = req.status == "APPROVED_OTP_SENT"
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isOtpIssued) {
+                            MintContainer.copy(alpha = 0.65f)
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("ceo_rider_req_${req.email}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = req.name,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = if (isOtpIssued) "OTP READY" else "PENDING",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isOtpIssued) MintSuccess else MaterialTheme.colorScheme.secondary
+                                )
+                            }
+                            Text(
+                                text = "${req.email} • ${req.phone}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Text(
+                                text = "${req.vehicle} • ${req.city}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            if (isOtpIssued) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "6-Digit OTP: ${generatedOtp.ifBlank { "Issued" }}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MintSuccess
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (generatedOtp.isNotBlank()) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    copyTextToClipboard(context, "Trivokart Rider OTP", generatedOtp)
+                                                    onShowStatus("Copied OTP $generatedOtp")
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                shape = RoundedCornerShape(8.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Copy", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                            Button(
+                                                onClick = {
+                                                    val shareMsg = "Hi ${req.name}, CEO $FOUNDER_NAME approved you for Trivokart Delivery! Open the Trivokart Delivery app, sign in with ${req.email} and enter your 6-digit Activation OTP: $generatedOtp"
+                                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "text/plain"
+                                                        putExtra(Intent.EXTRA_TEXT, shareMsg)
+                                                    }
+                                                    try {
+                                                        context.startActivity(Intent.createChooser(shareIntent, "Send Rider OTP"))
+                                                    } catch (_: ActivityNotFoundException) {
+                                                        copyTextToClipboard(context, "Trivokart Rider OTP", shareMsg)
+                                                        onShowStatus("Share message copied!")
+                                                    }
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                shape = RoundedCornerShape(8.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = MintSuccess)
+                                            ) {
+                                                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Share OTP", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { onApproveRequest(req) },
+                                        enabled = !isBusy,
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = MintSuccess),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f).testTag("ceo_approve_rider_${req.email}")
+                                    ) {
+                                        Text("Approve & Send OTP", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onRejectRequest(req) },
+                                        enabled = !isBusy,
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("ceo_reject_rider_${req.email}")
+                                    ) {
+                                        Text("Decline", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (riders.isEmpty()) {
+                Text(
+                    text = "No active riders yet. Anyone can apply via Trivokart Delivery and start as soon as you approve them with a 6-digit OTP.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                HorizontalDivider()
+                riders.forEach { rider ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "${rider.name} (${rider.vehicle})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (rider.active && rider.online) {
+                                        MintContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    }
+                                ) {
+                                    Text(
+                                        text = when {
+                                            !rider.active -> "Paused"
+                                            rider.online -> "Online"
+                                            else -> "Offline"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (rider.active && rider.online) MintSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "${rider.email} • ${rider.phone}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = rider.active,
+                            onCheckedChange = { onToggleActive(rider) },
+                            enabled = !isBusy
+                        )
+                        IconButton(
+                            onClick = { onDeleteRider(rider) },
+                            enabled = !isBusy,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Delete,
+                                contentDescription = "Remove Rider ${rider.name}",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddDeliveryPartnerDialog(
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onSaveDirect: (String, String, String, String) -> Unit,
+    onIssueOtpInvite: (String, String, String, String, String) -> Unit
+) {
+    var issueOtpMode by remember { mutableStateOf(true) }
+    var name by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var vehicle by remember { mutableStateOf("Bike") }
+    var city by remember { mutableStateOf("") }
+
+    val cleanEmail = email.trim().lowercase()
+    val emailValid = cleanEmail.matches(Regex("^[a-z0-9._+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"))
+    val formValid = name.trim().length >= 2 && emailValid && phone.trim().length >= 5
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add or Invite Delivery Rider") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = issueOtpMode,
+                        onClick = { issueOtpMode = true },
+                        label = { Text("Send 6-Digit OTP") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = !issueOtpMode,
+                        onClick = { issueOtpMode = false },
+                        label = { Text("Instant Add") },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Text(
+                    text = if (issueOtpMode) {
+                        "Generates a 6-digit Activation OTP for this Gmail. The rider signs into Trivokart Delivery and enters the OTP to start."
+                    } else {
+                        "Directly activates this Gmail in Trivokart Delivery without waiting for an OTP."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it.take(80) },
+                    label = { Text("Rider Full Name") },
+                    placeholder = { Text("e.g. Raju Kumar") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("rider_form_name")
+                )
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = { email = it.take(120) },
+                    label = { Text("Rider Google / Gmail ID") },
+                    placeholder = { Text("e.g. raju.delivery@gmail.com") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    modifier = Modifier.fillMaxWidth().testTag("rider_form_email")
+                )
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = { phone = it.take(20) },
+                    label = { Text("Rider Mobile Number") },
+                    placeholder = { Text("+9198...") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    modifier = Modifier.fillMaxWidth().testTag("rider_form_phone")
+                )
+                OutlinedTextField(
+                    value = vehicle,
+                    onValueChange = { vehicle = it.take(60) },
+                    label = { Text("Vehicle") },
+                    placeholder = { Text("e.g. Bike / Scooter / EV") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("rider_form_vehicle")
+                )
+                if (issueOtpMode) {
+                    OutlinedTextField(
+                        value = city,
+                        onValueChange = { city = it.take(80) },
+                        label = { Text("City / Delivery Zone") },
+                        placeholder = { Text("e.g. South City") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("rider_form_city")
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (issueOtpMode) {
+                        onIssueOtpInvite(
+                            name.trim(),
+                            cleanEmail,
+                            phone.trim(),
+                            vehicle.trim().ifBlank { "Bike" },
+                            city.trim().ifBlank { "Local Hub" }
+                        )
+                    } else {
+                        onSaveDirect(name.trim(), cleanEmail, phone.trim(), vehicle.trim())
+                    }
+                },
+                enabled = !isBusy && formValid,
+                modifier = Modifier.testTag("rider_form_save")
+            ) {
+                Text(if (issueOtpMode) "Generate 6-Digit OTP" else "Activate Immediately")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DispatchOrderDialog(
+    order: Order,
+    riders: List<DeliveryPartner>,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onShowStatus: (String) -> Unit,
+    onOpenAddRider: () -> Unit,
+    onAssignOwnRider: (DeliveryPartner, String) -> Unit,
+    onDispatch: (String, String, String, String) -> Unit
+) {
+    val context = LocalContext.current
+    val activeRiders = remember(riders) { riders.filter { it.active } }
+    var useOwnFleet by remember(order.id) {
+        mutableStateOf(
+            order.assignedRiderEmail.isNotBlank() ||
+                (activeRiders.isNotEmpty() && order.courierPartner.isBlank())
+        )
+    }
+    var selectedRiderEmail by remember(order.id, activeRiders) {
+        mutableStateOf(
+            order.assignedRiderEmail.takeIf { it.isNotBlank() }
+                ?: activeRiders.firstOrNull()?.email.orEmpty()
+        )
+    }
+    var courierPartner by remember(order.id) {
+        mutableStateOf(
+            if (order.courierPartner.equals("Trivokart Delivery", ignoreCase = true) || order.courierPartner.isBlank()) {
+                "Delhivery"
+            } else {
+                order.courierPartner
+            }
+        )
+    }
+    var awbNumber by remember(order.id) { mutableStateOf(order.awbNumber) }
+    var trackingUrl by remember(order.id) { mutableStateOf(order.trackingUrl) }
+    var customUrlEdited by remember(order.id) { mutableStateOf(order.trackingUrl.isNotBlank()) }
+    var estimatedDelivery by remember(order.id) {
+        mutableStateOf(order.estimatedDelivery.ifBlank { if (useOwnFleet) "Tomorrow" else "2-3 Days" })
+    }
+
+    fun refreshAutoTrackingUrl(nextPartner: String, nextAwb: String) {
+        if (!customUrlEdited) {
+            trackingUrl = ClokartCourierCatalog.buildDefaultTrackingUrl(nextPartner, nextAwb)
+        }
+    }
+
+    val cleanAwb = ClokartCourierCatalog.sanitizeAwb(awbNumber)
+    val awbValid = ClokartCourierCatalog.isValidAwbOrBlank(cleanAwb)
+    val urlValid = ClokartCourierCatalog.isValidHttpsUrlOrBlank(trackingUrl)
+    val selectedRider = activeRiders.firstOrNull { it.email.equals(selectedRiderEmail, ignoreCase = true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text("Dispatch Order #${order.id.takeLast(6).uppercase()}")
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "${order.customerName} • ${order.customerPhone}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = order.shippingAddress,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = if (order.paymentMethod == PaymentMethod.COD.name) {
+                                "COD Collect: ${formatInr(order.totalInr)}"
+                            } else {
+                                "Prepaid (${order.paymentStatus}): ${formatInr(order.totalInr)}"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Delivery Mode:",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = useOwnFleet,
+                        onClick = { useOwnFleet = true },
+                        label = { Text("Own Fleet Rider") },
+                        modifier = Modifier.weight(1f).testTag("dispatch_mode_own_fleet")
+                    )
+                    FilterChip(
+                        selected = !useOwnFleet,
+                        onClick = { useOwnFleet = false },
+                        label = { Text("3rd-Party Courier") },
+                        modifier = Modifier.weight(1f).testTag("dispatch_mode_courier")
+                    )
+                }
+
+                if (useOwnFleet) {
+                    if (activeRiders.isEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "No active delivery riders added yet. Add a rider with their Gmail to dispatch via Trivokart Delivery.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Button(
+                                    onClick = onOpenAddRider,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Add Delivery Rider Now")
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Assign Trivokart Delivery Partner:",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            activeRiders.forEach { rider ->
+                                FilterChip(
+                                    selected = rider.email.equals(selectedRiderEmail, ignoreCase = true),
+                                    onClick = { selectedRiderEmail = rider.email },
+                                    label = {
+                                        Text("${rider.name} (${rider.vehicle}) • ${if (rider.online) "Online" else "Offline"}")
+                                    }
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MintContainer.copy(alpha = 0.6f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Rounded.Pin, contentDescription = null, tint = MintSuccess, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = "Auto-generates a private 4-digit Delivery OTP for the customer. Your rider enters this OTP at the doorstep to confirm delivery.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = {
+                            copyTextToClipboard(
+                                context,
+                                "Trivokart Shipping Label",
+                                ClokartCourierCatalog.formatShippingLabel(order)
+                            )
+                            onShowStatus("Shipping label copied! Paste into Shiprocket or Delhivery.")
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("dispatch_copy_label_button")
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("1-Tap Copy Full Shipping Label")
+                    }
+
+                    Text(
+                        text = "Book Pickup on Courier Portal (Opens Browser):",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ClokartCourierCatalog.partners.filter { it.portalUrl.isNotBlank() }.forEach { partner ->
+                            OutlinedButton(
+                                onClick = {
+                                    try {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(partner.portalUrl)))
+                                    } catch (_: ActivityNotFoundException) {
+                                        onShowStatus("No browser app found to open ${partner.name}.")
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(partner.name, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    Text(
+                        text = "Select Courier Partner:",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ClokartCourierCatalog.partners.forEach { option ->
+                            FilterChip(
+                                selected = courierPartner.equals(option.name, ignoreCase = true),
+                                onClick = {
+                                    courierPartner = option.name
+                                    customUrlEdited = false
+                                    refreshAutoTrackingUrl(option.name, awbNumber)
+                                },
+                                label = { Text(option.name) }
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = courierPartner,
+                        onValueChange = {
+                            courierPartner = it.take(60)
+                            refreshAutoTrackingUrl(courierPartner, awbNumber)
+                        },
+                        label = { Text("Courier Partner Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("dispatch_courier_input")
+                    )
+
+                    OutlinedTextField(
+                        value = awbNumber,
+                        onValueChange = {
+                            awbNumber = it.take(60)
+                            refreshAutoTrackingUrl(courierPartner, awbNumber)
+                        },
+                        label = { Text("AWB / Consignment No. (Optional for Local)") },
+                        placeholder = { Text("e.g. DLV987654321 or SR123456") },
+                        isError = !awbValid,
+                        supportingText = if (!awbValid) {
+                            { Text("Use 3–60 letters, numbers, '-' or '_' (or leave blank).") }
+                        } else null,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("dispatch_awb_input")
+                    )
+
+                    OutlinedTextField(
+                        value = trackingUrl,
+                        onValueChange = {
+                            trackingUrl = it.take(280)
+                            customUrlEdited = trackingUrl.isNotBlank()
+                        },
+                        label = { Text("Live HTTPS Tracking URL (Auto-filled)") },
+                        placeholder = { Text("https://...") },
+                        isError = !urlValid,
+                        supportingText = if (!urlValid) {
+                            { Text("Must start with https:// (no spaces) or leave blank.") }
+                        } else null,
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("dispatch_tracking_url_input")
+                    )
+                }
+
+                Text(
+                    text = "Estimated Delivery (ETA):",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ClokartCourierCatalog.etaPresets.forEach { preset ->
+                        FilterChip(
+                            selected = estimatedDelivery == preset,
+                            onClick = { estimatedDelivery = preset },
+                            label = { Text(preset) }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = estimatedDelivery,
+                    onValueChange = { estimatedDelivery = it.take(80) },
+                    label = { Text("Delivery ETA") },
+                    leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            if (useOwnFleet) {
+                Button(
+                    onClick = {
+                        if (selectedRider != null) {
+                            onAssignOwnRider(selectedRider, estimatedDelivery.trim())
+                        }
+                    },
+                    enabled = !isBusy && selectedRider != null,
+                    modifier = Modifier.testTag("dispatch_assign_rider_button")
+                ) {
+                    Text("Assign Rider & OTP")
+                }
+            } else {
+                Button(
+                    onClick = {
+                        onDispatch(
+                            courierPartner.trim().ifBlank { "Trivokart Local" },
+                            cleanAwb,
+                            trackingUrl.trim(),
+                            estimatedDelivery.trim()
+                        )
+                    },
+                    enabled = !isBusy && courierPartner.isNotBlank() && awbValid && urlValid,
+                    modifier = Modifier.testTag("dispatch_confirm_button")
+                ) {
+                    Text(if (OrderStatus.fromRaw(order.status) == OrderStatus.SHIPPED) "Update Tracking" else "Ship & Notify")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable

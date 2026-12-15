@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.DirectionsBike
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Save
@@ -71,13 +72,15 @@ fun ProfileScreen(
     currentUserEmail: String,
     currentUserName: String,
     isFounder: Boolean,
+    isDeliveryRider: Boolean = false,
     profileState: UiState<UserProfile?>,
     isBusy: Boolean,
     personalReferralCode: String = "",
     onBack: () -> Unit,
     onSaveProfile: (UserProfile) -> Unit,
     onStatusMessage: (String) -> Unit = {},
-    onOpenCeoPortal: () -> Unit
+    onOpenCeoPortal: () -> Unit,
+    onOpenDeliveryApp: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -218,6 +221,54 @@ fun ProfileScreen(
                         ) {
                             Text("Open CEO Security Login")
                         }
+                    }
+                }
+            }
+
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.DirectionsBike,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "Trivokart Delivery Partner",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = when {
+                                    isDeliveryRider -> "Active Rider Shift • Go Online, Maps & OTP delivery"
+                                    isFounder -> "Founder Fleet View • Manage & test own-fleet deliveries"
+                                    else -> "Deliver with Trivokart • Apply & start via CEO 6-digit OTP"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = onOpenDeliveryApp,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("profile_delivery_app_button")
+                    ) {
+                        Text(
+                            if (isDeliveryRider || isFounder) "Open Trivokart Delivery" else "Apply / Open Trivokart Delivery"
+                        )
                     }
                 }
             }

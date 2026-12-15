@@ -335,6 +335,33 @@ object AdminSecurityHelper {
         return out.toByteArray()
     }
 
+    fun generateFourDigitOtp(): String {
+        val code = SecureRandom().nextInt(9000) + 1000
+        return code.toString()
+    }
+
+    fun hashDeliveryOtp(orderId: String, otp: String): String {
+        val cleanOtp = otp.trim()
+        val input = "${orderId.trim()}:$cleanOtp"
+        return MessageDigest.getInstance("SHA-256")
+            .digest(input.toByteArray(Charsets.UTF_8))
+            .toHexString()
+    }
+
+    fun generateSixDigitOtp(): String {
+        val code = SecureRandom().nextInt(900_000) + 100_000
+        return code.toString()
+    }
+
+    fun hashOnboardingOtp(riderEmail: String, otp: String): String {
+        val cleanEmail = riderEmail.trim().lowercase()
+        val cleanOtp = otp.trim()
+        val input = "JOIN:$cleanEmail:$cleanOtp"
+        return MessageDigest.getInstance("SHA-256")
+            .digest(input.toByteArray(Charsets.UTF_8))
+            .toHexString()
+    }
+
     private fun ByteArray.toHexString(): String =
         joinToString("") { "%02x".format(it) }
 }

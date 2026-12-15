@@ -222,10 +222,173 @@ data class Order(
     val returnType: String = "",
     val returnReason: String = "",
     val trackingNote: String = "",
+    val courierPartner: String = "",
+    val awbNumber: String = "",
+    val trackingUrl: String = "",
+    val estimatedDelivery: String = "",
+    val assignedRiderEmail: String = "",
+    val assignedRiderName: String = "",
+    val assignedRiderPhone: String = "",
+    val deliveryOtpHash: String = "",
+    val deliveryOtpEnteredHash: String = "",
     val items: List<OrderLineItem> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class DeliveryPartner(
+    @DocumentId val id: String = "",
+    val email: String = "",
+    val name: String = "",
+    val phone: String = "",
+    val vehicle: String = "",
+    val active: Boolean = true,
+    val online: Boolean = true,
+    val activationOtpHash: String = "",
+    val addedBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class DeliveryPartnerRequest(
+    @DocumentId val id: String = "",
+    val uid: String = "",
+    val email: String = "",
+    val name: String = "",
+    val phone: String = "",
+    val vehicle: String = "",
+    val city: String = "",
+    val status: String = "PENDING", // PENDING, APPROVED_OTP_SENT, ACTIVATED, REJECTED
+    val otpHash: String = "",
+    val approvedBy: String = "",
+    val rejectedReason: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class DeliveryActivationOtp(
+    @DocumentId val id: String = "",
+    val email: String = "",
+    val riderName: String = "",
+    val otp: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class OrderDeliveryOtp(
+    @DocumentId val id: String = "",
+    val orderId: String = "",
+    val otp: String = "",
+    val riderName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+data class CourierPartnerOption(
+    val name: String,
+    val portalUrl: String,
+    val trackingPrefix: String,
+    val appendsAwbToUrl: Boolean = true
+)
+
+object ClokartCourierCatalog {
+    val partners: List<CourierPartnerOption> = listOf(
+        CourierPartnerOption(
+            name = "Shiprocket",
+            portalUrl = "https://app.shiprocket.in",
+            trackingPrefix = "https://shiprocket.co/tracking/"
+        ),
+        CourierPartnerOption(
+            name = "Delhivery",
+            portalUrl = "https://one.delhivery.com",
+            trackingPrefix = "https://www.delhivery.com/track/package/"
+        ),
+        CourierPartnerOption(
+            name = "BlueDart",
+            portalUrl = "https://www.bluedart.com/tracking",
+            trackingPrefix = "https://www.bluedart.com/tracking?trackFor=0&trackNo="
+        ),
+        CourierPartnerOption(
+            name = "India Post",
+            portalUrl = "https://www.indiapost.gov.in",
+            trackingPrefix = "https://www.indiapost.gov.in/_layouts/15/dop.portal.tracking/trackconsignment.aspx",
+            appendsAwbToUrl = false
+        ),
+        CourierPartnerOption(
+            name = "DTDC",
+            portalUrl = "https://www.dtdc.in/tracking.asp",
+            trackingPrefix = "https://www.dtdc.in/tracking.asp",
+            appendsAwbToUrl = false
+        ),
+        CourierPartnerOption(
+            name = "Trivokart Local",
+            portalUrl = "",
+            trackingPrefix = "",
+            appendsAwbToUrl = false
+        )
+    )
+
+    val etaPresets: List<String> = listOf(
+        "Tomorrow",
+        "2-3 Days",
+        "3-5 Days",
+        "5-7 Days"
+    )
+
+    private val awbRegex = Regex("^[a-zA-Z0-9\\-_]{3,60}$")
+
+    fun sanitizeAwb(raw: String): String =
+        raw.trim().replace(Regex("[^a-zA-Z0-9\\-_]"), "").take(60)
+
+    fun isValidAwbOrBlank(awb: String): Boolean {
+        val clean = awb.trim()
+        return clean.isEmpty() || awbRegex.matches(clean)
+    }
+
+    fun buildDefaultTrackingUrl(partnerName: String, rawAwb: String): String {
+        val cleanAwb = sanitizeAwb(rawAwb)
+        val partner = partners.firstOrNull { it.name.equals(partnerName.trim(), ignoreCase = true) }
+            ?: return ""
+        if (partner.trackingPrefix.isBlank()) return ""
+        return if (partner.appendsAwbToUrl) {
+            if (cleanAwb.length >= 3) "${partner.trackingPrefix}$cleanAwb" else ""
+        } else {
+            partner.trackingPrefix
+        }
+    }
+
+    fun isValidHttpsUrlOrBlank(url: String): Boolean {
+        val trimmed = url.trim()
+        return trimmed.isEmpty() || (trimmed.startsWith("https://") && trimmed.length in 12..280 && !trimmed.contains(" "))
+    }
+
+    fun formatShippingLabel(order: Order): String {
+        val shortId = order.id.takeLast(6).uppercase()
+        val itemsSummary = order.items.joinToString("\n") {
+            "• ${it.quantity}x ${it.productName} (${it.selectedSize}, ${it.selectedColor})"
+        }
+        val paySummary = if (order.paymentMethod == PaymentMethod.COD.name) {
+            "COD Collect: ₹${order.totalInr.toInt()}"
+        } else {
+            "Prepaid (${order.paymentStatus}): ₹${order.totalInr.toInt()}"
+        }
+        return buildString {
+            appendLine("TRIVOKART SHIPPING LABEL — #$shortId")
+            appendLine("Customer: ${order.customerName}")
+            appendLine("Phone: ${order.customerPhone}")
+            appendLine("Address: ${order.shippingAddress}")
+            appendLine("Payment: $paySummary")
+            appendLine("Items:")
+            append(itemsSummary)
+        }.trim()
+    }
+}
 
 @Keep
 @IgnoreExtraProperties

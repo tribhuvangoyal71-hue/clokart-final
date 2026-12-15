@@ -67,6 +67,7 @@ import com.example.ui.screens.CartScreen
 import com.example.ui.screens.CategoriesScreen
 import com.example.ui.screens.CeoAdminScreen
 import com.example.ui.screens.CheckoutScreen
+import com.example.ui.screens.DeliveryPartnerScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.OrdersScreen
 import com.example.ui.screens.ProductDetailScreen
@@ -91,6 +92,7 @@ object ClokartRoutes {
     const val PROFILE = "profile"
     const val CEO_ADMIN = "ceo_admin"
     const val AI_ASSISTANT = "ai_assistant"
+    const val DELIVERY_APP = "delivery_app"
 
     fun productDetail(productId: String) = "product_detail/$productId"
 }
@@ -177,8 +179,15 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
     val userProfileState by viewModel.userProfileState.collectAsStateWithLifecycle()
     val cartState by viewModel.cartState.collectAsStateWithLifecycle()
     val customerOrdersState by viewModel.customerOrdersState.collectAsStateWithLifecycle()
+    val customerDeliveryOtps by viewModel.customerDeliveryOtps.collectAsStateWithLifecycle()
+    val myRiderProfile by viewModel.myRiderProfile.collectAsStateWithLifecycle()
+    val myDeliveryRequest by viewModel.myDeliveryRequest.collectAsStateWithLifecycle()
+    val riderAssignedOrdersState by viewModel.riderAssignedOrdersState.collectAsStateWithLifecycle()
     val adminProductsState by viewModel.adminProductsState.collectAsStateWithLifecycle()
     val adminOrdersState by viewModel.adminOrdersState.collectAsStateWithLifecycle()
+    val adminDeliveryPartnersState by viewModel.adminDeliveryPartnersState.collectAsStateWithLifecycle()
+    val adminDeliveryRequestsState by viewModel.adminDeliveryRequestsState.collectAsStateWithLifecycle()
+    val adminActivationOtps by viewModel.adminActivationOtps.collectAsStateWithLifecycle()
     val adminLogsState by viewModel.adminLogsState.collectAsStateWithLifecycle()
     val merchantUpiSettings by viewModel.merchantUpiSettings.collectAsStateWithLifecycle()
     val aiMessages by aiViewModel.messages.collectAsStateWithLifecycle()
@@ -460,9 +469,11 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                         OrdersScreen(
                             ordersState = customerOrdersState,
                             isBusy = isBusy,
+                            customerDeliveryOtps = customerDeliveryOtps,
                             onCancelOrder = viewModel::cancelOrder,
                             onRequestReturn = viewModel::requestReturnOrReplacement,
-                            onExploreCatalog = { navController.navigate(ClokartRoutes.CATEGORIES) }
+                            onExploreCatalog = { navController.navigate(ClokartRoutes.CATEGORIES) },
+                            onStatusMessage = viewModel::showStatusMessage
                         )
                     }
 
@@ -472,13 +483,15 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             currentUserEmail = viewModel.currentUserEmail,
                             currentUserName = viewModel.currentUserName,
                             isFounder = viewModel.isFounderAccount,
+                            isDeliveryRider = myRiderProfile?.active == true,
                             profileState = userProfileState,
                             isBusy = isBusy,
                             personalReferralCode = viewModel.personalReferralCode,
                             onBack = { navController.popBackStack() },
                             onSaveProfile = { profile -> viewModel.saveCustomerProfile(profile) },
                             onStatusMessage = viewModel::showStatusMessage,
-                            onOpenCeoPortal = { navController.navigate(ClokartRoutes.CEO_ADMIN) }
+                            onOpenCeoPortal = { navController.navigate(ClokartRoutes.CEO_ADMIN) },
+                            onOpenDeliveryApp = { navController.navigate(ClokartRoutes.DELIVERY_APP) }
                         )
                     }
 
@@ -492,6 +505,9 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             adminSecurityConfig = adminSecurityConfig,
                             adminProductsState = adminProductsState,
                             adminOrdersState = adminOrdersState,
+                            adminDeliveryPartnersState = adminDeliveryPartnersState,
+                            adminDeliveryRequestsState = adminDeliveryRequestsState,
+                            adminActivationOtps = adminActivationOtps,
                             adminLogsState = adminLogsState,
                             merchantUpiSettings = merchantUpiSettings,
                             isBusy = isBusy,
@@ -510,10 +526,39 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             onDeleteProduct = viewModel::adminDeleteProduct,
                             onSeedCatalog = viewModel::adminSeedStarterCatalog,
                             onUpdateOrderStatus = viewModel::adminUpdateOrderStatus,
+                            onDispatchOrder = viewModel::adminDispatchOrder,
+                            onSaveDeliveryPartner = viewModel::adminSaveDeliveryPartner,
+                            onIssueDirectRiderInvite = viewModel::adminIssueDirectRiderInvite,
+                            onApproveRiderRequest = viewModel::adminApproveRiderRequest,
+                            onRejectRiderRequest = viewModel::adminRejectRiderRequest,
+                            onToggleDeliveryPartnerActive = viewModel::adminToggleDeliveryPartnerActive,
+                            onDeleteDeliveryPartner = viewModel::adminDeleteDeliveryPartner,
+                            onAssignOwnRider = viewModel::adminAssignOwnRider,
+                            onOpenDeliveryApp = { navController.navigate(ClokartRoutes.DELIVERY_APP) },
                             onSaveMerchantUpi = viewModel::adminSaveMerchantUpiSettings,
                             onConfirmUpiPayment = viewModel::adminConfirmUpiPayment,
                             onHandleReturn = viewModel::adminHandleReturn,
                             onRestockCancelledOrder = viewModel::adminRestockCancelledOrder,
+                            onShowStatus = viewModel::showStatusMessage
+                        )
+                    }
+
+                    composable(ClokartRoutes.DELIVERY_APP) {
+                        DeliveryPartnerScreen(
+                            currentUserEmail = viewModel.currentUserEmail,
+                            currentUserName = viewModel.currentUserName,
+                            isFounder = viewModel.isFounderAccount,
+                            riderProfile = myRiderProfile,
+                            myDeliveryRequest = myDeliveryRequest,
+                            assignedOrdersState = riderAssignedOrdersState,
+                            isBusy = isBusy,
+                            isStandaloneApp = false,
+                            onBackToStore = { navController.popBackStack() },
+                            onStartDelivery = viewModel::riderStartDelivery,
+                            onCompleteDeliveryWithOtp = viewModel::riderCompleteDelivery,
+                            onSubmitOnboardingRequest = viewModel::submitRiderOnboardingRequest,
+                            onVerifyOnboardingOtp = viewModel::verifyAndActivateRiderOtp,
+                            onToggleOnline = viewModel::riderToggleOnlineStatus,
                             onShowStatus = viewModel::showStatusMessage
                         )
                     }

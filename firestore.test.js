@@ -339,15 +339,49 @@ test("Orders enforce server-side product prices, coupons, totals, and UPI_VERIFY
   await assertFails(bobDb.collection("orders").doc("ord_1").get());
   await assertSucceeds(aliceDb.collection("orders").where("userId", "==", ALICE_UID).get());
 
-  // CEO verifies UPI payment -> PAID and delivers order
+  // CEO verifies UPI payment -> PAID, dispatches courier with AWB, and delivers order
   await assertSucceeds(
     ceoDb.collection("orders").doc("ord_1").update({
       status: "PACKING",
       paymentStatus: "PAID",
       trackingNote: "UPI verified & packed at Trivokart",
+      updatedAt: new Date(Date.now() - 450),
+    })
+  );
+
+  // Customer cannot spoof or tamper with courier partner / AWB tracking
+  await assertFails(
+    aliceDb.collection("orders").doc("ord_1").update({
+      courierPartner: "FakeCourier",
+      awbNumber: "FAKE12345",
+      updatedAt: new Date(Date.now() - 420),
+    })
+  );
+
+  // Insecure non-HTTPS trackingUrl is rejected even for admin
+  await assertFails(
+    ceoDb.collection("orders").doc("ord_1").update({
+      status: "SHIPPED",
+      courierPartner: "Delhivery",
+      awbNumber: "DLV987654321",
+      trackingUrl: "http://insecure.example.com/track",
+      updatedAt: new Date(Date.now() - 410),
+    })
+  );
+
+  // Valid HTTPS courier dispatch succeeds for CEO
+  await assertSucceeds(
+    ceoDb.collection("orders").doc("ord_1").update({
+      status: "SHIPPED",
+      courierPartner: "Delhivery",
+      awbNumber: "DLV987654321",
+      trackingUrl: "https://www.delhivery.com/track/package/DLV987654321",
+      estimatedDelivery: "2-3 Days",
+      trackingNote: "Shipped via Delhivery • AWB DLV987654321 • ETA: 2-3 Days",
       updatedAt: new Date(Date.now() - 400),
     })
   );
+
   await assertSucceeds(
     ceoDb.collection("orders").doc("ord_1").update({
       status: "DELIVERED",
@@ -440,3 +474,305 @@ test("Admin security config (with 2FA/lockout) & immutable admin_logs strictly r
   );
   await assertFails(ceoDb.collection("admin_logs").doc("log_1").delete());
 });
+
+test("Own-fleet Trivokart Delivery riders: CEO-managed fleet, isolated assigned orders, and OTP-gated delivery", async () => {
+  const ceoDb = ceoContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@gmail.com", email_verified: true }).firestore();
+  const riderEmail = "raju.rider@gmail.com";
+  const riderDb = testEnv.authenticatedContext("raju_uid", { email: "Raju.Rider@gmail.com", email_verified: true }).firestore();
+  const otherRiderDb = testEnv.authenticatedContext("other_rider_uid", { email: "other.rider@gmail.com", email_verified: true }).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Seed product & COD order from Alice
+  await assertSucceeds(
+    ceoDb.collection("products").doc("prod_fleet").set(sampleProductPayload(CEO_UID, { priceInr: 799.0, stockCount: 10 }))
+  );
+  await assertSucceeds(
+    aliceDb.collection("orders").doc("ord_fleet_1").set({
+      userId: ALICE_UID,
+      customerName: "Alice Sharma",
+      customerPhone: "+919876543210",
+      shippingAddress: "42 MG Road, Bengaluru - 560001",
+      paymentMethod: "COD",
+      paymentStatus: "PENDING_COD",
+      paymentRef: "COD-PAY-ON-DELIVERY",
+      subtotalInr: 799.0,
+      deliveryFeeInr: 49.0,
+      discountInr: 0.0,
+      couponCode: "",
+      totalInr: 848.0,
+      status: "PLACED",
+      trackingNote: "Order placed",
+      items: [
+        {
+          productId: "prod_fleet",
+          productName: "Royal Oxford Shirt",
+          priceInr: 799.0,
+          quantity: 1,
+          selectedSize: "M",
+          selectedColor: "Navy",
+          selectedDesign: "Slim Fit",
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  // Remove upiTxnRef undefined cleanly? Wait - let's use clean payload
+  await assertSucceeds(
+    aliceDb.collection("orders").doc("ord_unassigned").set({
+      userId: ALICE_UID,
+      customerName: "Alice Sharma",
+      customerPhone: "+919876543210",
+      shippingAddress: "42 MG Road, Bengaluru - 560001",
+      paymentMethod: "COD",
+      paymentStatus: "PENDING_COD",
+      paymentRef: "COD-PAY-ON-DELIVERY",
+      subtotalInr: 799.0,
+      deliveryFeeInr: 49.0,
+      discountInr: 0.0,
+      couponCode: "",
+      totalInr: 848.0,
+      status: "PLACED",
+      trackingNote: "Order placed",
+      items: [
+        {
+          productId: "prod_fleet",
+          productName: "Royal Oxford Shirt",
+          priceInr: 799.0,
+          quantity: 1,
+          selectedSize: "M",
+          selectedColor: "Navy",
+          selectedDesign: "Slim Fit",
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Non-admin cannot register a rider
+  const riderPayload = {
+    email: riderEmail,
+    name: "Raju Kumar",
+    phone: "+919811122233",
+    vehicle: "Bike • Zone A",
+    active: true,
+    addedBy: CEO_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertFails(riderDb.collection("delivery_partners").doc(riderEmail).set({ ...riderPayload, addedBy: "raju_uid" }));
+  await assertSucceeds(ceoDb.collection("delivery_partners").doc(riderEmail).set(riderPayload));
+
+  // Rider can read own profile, cannot list all riders
+  await assertSucceeds(riderDb.collection("delivery_partners").doc(riderEmail).get());
+  await assertFails(riderDb.collection("delivery_partners").get());
+
+  // CEO assigns ord_fleet_1 to Raju + stores OTP hash on order & plaintext OTP in Alice's private subcollection
+  const otpHash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+  await assertSucceeds(
+    ceoDb.collection("orders").doc("ord_fleet_1").update({
+      status: "PACKING",
+      courierPartner: "Trivokart Delivery",
+      assignedRiderEmail: riderEmail,
+      assignedRiderName: "Raju Kumar",
+      assignedRiderPhone: "+919811122233",
+      estimatedDelivery: "Today, 4-6 PM",
+      deliveryOtpHash: otpHash,
+      trackingNote: "Assigned to Trivokart Rider Raju Kumar",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(
+    ceoDb.collection("users").doc(ALICE_UID).collection("delivery_otps").doc("ord_fleet_1").set({
+      orderId: "ord_fleet_1",
+      otp: "4829",
+      riderName: "Raju Kumar",
+      createdAt: now,
+    })
+  );
+
+  // Alice CAN read her private OTP; Rider CANNOT read Alice's private OTP!
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("delivery_otps").doc("ord_fleet_1").get());
+  await assertFails(riderDb.collection("users").doc(ALICE_UID).collection("delivery_otps").doc("ord_fleet_1").get());
+
+  // Raju can list/read ONLY orders assigned to raju.rider@gmail.com, NOT unassigned orders or other riders' queries
+  await assertSucceeds(riderDb.collection("orders").where("assignedRiderEmail", "==", riderEmail).get());
+  await assertFails(riderDb.collection("orders").doc("ord_unassigned").get());
+  await assertFails(otherRiderDb.collection("orders").doc("ord_fleet_1").get());
+
+  // Raju picks up parcel: PACKING -> SHIPPED
+  await assertSucceeds(
+    riderDb.collection("orders").doc("ord_fleet_1").update({
+      status: "SHIPPED",
+      trackingNote: "Out for delivery with Trivokart Rider Raju Kumar",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Raju CANNOT mark DELIVERED with wrong OTP hash
+  await assertFails(
+    riderDb.collection("orders").doc("ord_fleet_1").update({
+      status: "DELIVERED",
+      paymentStatus: "PAID",
+      deliveryOtpEnteredHash: "wronghash000",
+      trackingNote: "Delivered",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Raju CAN mark DELIVERED + collect COD PAID once customer's 4-digit OTP hash matches
+  await assertSucceeds(
+    riderDb.collection("orders").doc("ord_fleet_1").update({
+      status: "DELIVERED",
+      paymentStatus: "PAID",
+      deliveryOtpEnteredHash: otpHash,
+      trackingNote: "Delivered by Trivokart Rider Raju Kumar (OTP Verified)",
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+});
+
+test("Open Zomato/Swiggy-style rider onboarding: applicant requests permission, CEO issues 6-digit OTP, rider self-activates atomically", async () => {
+  const ceoDb = ceoContext().firestore();
+  const applicantEmail = "suresh.driver@gmail.com";
+  const applicantUid = "suresh_uid";
+  const applicantDb = testEnv.authenticatedContext(applicantUid, {
+    email: "Suresh.Driver@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const nosyDb = testEnv.authenticatedContext("nosy_uid", {
+    email: "nosy@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Applicant CANNOT self-approve or pre-populate otpHash
+  await assertFails(
+    applicantDb.collection("delivery_requests").doc(applicantEmail).set({
+      uid: applicantUid,
+      email: applicantEmail,
+      name: "Suresh Yadav",
+      phone: "+919900112233",
+      vehicle: "Scooter",
+      city: "Jaipur",
+      status: "APPROVED_OTP_SENT",
+      otpHash: "fakehash",
+      approvedBy: applicantUid,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Applicant applies cleanly with PENDING status
+  await assertSucceeds(
+    applicantDb.collection("delivery_requests").doc(applicantEmail).set({
+      uid: applicantUid,
+      email: applicantEmail,
+      name: "Suresh Yadav",
+      phone: "+919900112233",
+      vehicle: "Scooter",
+      city: "Jaipur",
+      status: "PENDING",
+      otpHash: "",
+      approvedBy: "",
+      rejectedReason: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Other users cannot read applicant's request or list all requests
+  await assertFails(nosyDb.collection("delivery_requests").doc(applicantEmail).get());
+  await assertFails(applicantDb.collection("delivery_requests").get());
+
+  // Applicant CANNOT activate /delivery_partners before CEO grants OTP
+  await assertFails(
+    applicantDb.collection("delivery_partners").doc(applicantEmail).set({
+      email: applicantEmail,
+      name: "Suresh Yadav",
+      phone: "+919900112233",
+      vehicle: "Scooter • Jaipur",
+      active: true,
+      online: true,
+      activationOtpHash: "random",
+      addedBy: CEO_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // CEO approves Suresh & issues 6-digit OTP (plaintext in CEO-only delivery_otp_codes, hash in delivery_requests)
+  const joinOtpHash = "7c4a8d09ca3762af61e59520943dc26494f8941b7c4a8d09ca3762af61e59520";
+  await assertSucceeds(
+    ceoDb.collection("delivery_requests").doc(applicantEmail).update({
+      status: "APPROVED_OTP_SENT",
+      otpHash: joinOtpHash,
+      approvedBy: CEO_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(
+    ceoDb.collection("delivery_otp_codes").doc(applicantEmail).set({
+      email: applicantEmail,
+      riderName: "Suresh Yadav",
+      otp: "654321",
+      createdAt: now,
+    })
+  );
+
+  // Applicant CANNOT read CEO-only /delivery_otp_codes
+  await assertFails(applicantDb.collection("delivery_otp_codes").doc(applicantEmail).get());
+
+  // Applicant CANNOT self-activate with wrong OTP hash
+  await assertFails(
+    applicantDb.collection("delivery_partners").doc(applicantEmail).set({
+      email: applicantEmail,
+      name: "Suresh Yadav",
+      phone: "+919900112233",
+      vehicle: "Scooter • Jaipur",
+      active: true,
+      online: true,
+      activationOtpHash: "wrongotp0000",
+      addedBy: CEO_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Applicant CAN atomically self-activate with exact CEO-issued OTP hash via batch
+  const batch = applicantDb.batch();
+  batch.set(applicantDb.collection("delivery_partners").doc(applicantEmail), {
+    email: applicantEmail,
+    name: "Suresh Yadav",
+    phone: "+919900112233",
+    vehicle: "Scooter • Jaipur",
+    active: true,
+    online: true,
+    activationOtpHash: joinOtpHash,
+    addedBy: CEO_UID,
+    createdAt: now,
+    updatedAt: now,
+  });
+  batch.update(applicantDb.collection("delivery_requests").doc(applicantEmail), {
+    status: "ACTIVATED",
+    updatedAt: new Date(Date.now() - 300),
+  });
+  await assertSucceeds(batch.commit());
+
+  // Activated rider CAN toggle own online/offline duty shift, CANNOT escalate or change name/active
+  await assertSucceeds(
+    applicantDb.collection("delivery_partners").doc(applicantEmail).update({
+      online: false,
+      updatedAt: new Date(Date.now() - 150),
+    })
+  );
+  await assertFails(
+    applicantDb.collection("delivery_partners").doc(applicantEmail).update({
+      active: false,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+});
+

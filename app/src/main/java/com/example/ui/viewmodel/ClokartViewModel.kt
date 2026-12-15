@@ -7,7 +7,10 @@ import com.example.data.ClokartRepository
 import com.example.model.AdminActivityLog
 import com.example.model.AdminSecurityConfig
 import com.example.model.CartItem
+import com.example.model.ClokartCourierCatalog
 import com.example.model.ClokartPromotions
+import com.example.model.DeliveryPartner
+import com.example.model.DeliveryPartnerRequest
 import com.example.model.FOUNDER_EMAIL
 import com.example.model.Order
 import com.example.model.OrderLineItem
@@ -113,6 +116,71 @@ class ClokartViewModel(
         repository.observeCustomerOrders(currentUserId)
             .asUiState("Failed to load your orders")
 
+    val customerDeliveryOtps: StateFlow<Map<String, String>> =
+        repository.observeCustomerDeliveryOtps(currentUserId)
+            .catch { emit(emptyMap()) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyMap()
+            )
+
+    val myRiderProfile: StateFlow<DeliveryPartner?> =
+        if (isEmailVerified && currentUserEmail.isNotBlank()) {
+            repository.observeMyDeliveryPartnerProfile(currentUserEmail)
+                .catch { emit(null) }
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                    initialValue = null
+                )
+        } else {
+            MutableStateFlow<DeliveryPartner?>(null).asStateFlow()
+        }
+
+    val myDeliveryRequest: StateFlow<DeliveryPartnerRequest?> =
+        if (isEmailVerified && currentUserEmail.isNotBlank()) {
+            repository.observeMyDeliveryRequest(currentUserEmail)
+                .catch { emit(null) }
+                .stateIn(
+                    scope = viewModelScope,
+                    started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                    initialValue = null
+                )
+        } else {
+            MutableStateFlow<DeliveryPartnerRequest?>(null).asStateFlow()
+        }
+
+    val riderAssignedOrdersState: StateFlow<UiState<List<Order>>> =
+        myRiderProfile
+            .flatMapLatest { rider ->
+                when {
+                    rider != null && rider.active -> {
+                        repository.observeRiderAssignedOrders(currentUserEmail)
+                            .map<List<Order>, UiState<List<Order>>> { UiState.Success(it) }
+                            .catch { error -> emit(unwrapStreamError(error, "Failed to load your assigned deliveries")) }
+                    }
+                    isFounderAccount -> {
+                        repository.observeAllOrdersForAdmin()
+                            .map<List<Order>, UiState<List<Order>>> { allOrders ->
+                                UiState.Success(
+                                    allOrders.filter {
+                                        it.assignedRiderEmail.isNotBlank() ||
+                                            it.courierPartner.equals("Trivokart Delivery", ignoreCase = true)
+                                    }
+                                )
+                            }
+                            .catch { error -> emit(unwrapStreamError(error, "Failed to load fleet deliveries")) }
+                    }
+                    else -> flowOf(UiState.Success(emptyList()))
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
     val merchantUpiSettings: StateFlow<StorePaymentSettings?> =
         repository.observeMerchantUpiSettings()
             .catch { emit(null) }
@@ -154,6 +222,56 @@ class ClokartViewModel(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
                 initialValue = UiState.Loading
+            )
+
+    val adminDeliveryPartnersState: StateFlow<UiState<List<DeliveryPartner>>> =
+        _ceoVaultUnlocked
+            .flatMapLatest { unlocked ->
+                if (isFounderAccount && unlocked) {
+                    repository.observeAllDeliveryPartners()
+                        .map<List<DeliveryPartner>, UiState<List<DeliveryPartner>>> { UiState.Success(it) }
+                        .catch { error -> emit(unwrapStreamError(error, "Failed to load delivery fleet")) }
+                } else {
+                    flowOf(UiState.Loading)
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
+    val adminDeliveryRequestsState: StateFlow<UiState<List<DeliveryPartnerRequest>>> =
+        _ceoVaultUnlocked
+            .flatMapLatest { unlocked ->
+                if (isFounderAccount && unlocked) {
+                    repository.observeAllDeliveryRequestsForAdmin()
+                        .map<List<DeliveryPartnerRequest>, UiState<List<DeliveryPartnerRequest>>> { UiState.Success(it) }
+                        .catch { error -> emit(unwrapStreamError(error, "Failed to load rider requests")) }
+                } else {
+                    flowOf(UiState.Loading)
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
+    val adminActivationOtps: StateFlow<Map<String, String>> =
+        _ceoVaultUnlocked
+            .flatMapLatest { unlocked ->
+                if (isFounderAccount && unlocked) {
+                    repository.observeAllActivationOtpsForAdmin()
+                        .catch { emit(emptyMap()) }
+                } else {
+                    flowOf(emptyMap())
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyMap()
             )
 
     val adminLogsState: StateFlow<UiState<List<AdminActivityLog>>> =
@@ -772,6 +890,316 @@ class ClokartViewModel(
                     _statusBanner.value = "Order updated to ${newStatus.label}"
                 }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Failed to update order status" }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminDispatchOrder(
+        order: Order,
+        courierPartner: String,
+        awbNumber: String,
+        trackingUrl: String,
+        estimatedDelivery: String
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val cleanCourier = courierPartner.trim().ifBlank { "Trivokart Local" }.take(60)
+            val cleanAwb = ClokartCourierCatalog.sanitizeAwb(awbNumber)
+            val cleanEta = estimatedDelivery.trim().take(80)
+            val effectiveUrl = trackingUrl.trim().ifBlank {
+                ClokartCourierCatalog.buildDefaultTrackingUrl(cleanCourier, cleanAwb)
+            }.take(280)
+            val note = buildString {
+                append("Shipped via $cleanCourier")
+                if (cleanAwb.isNotBlank()) append(" • AWB: $cleanAwb")
+                if (cleanEta.isNotBlank()) append(" • ETA: $cleanEta")
+            }.take(250)
+
+            repository.dispatchOrderWithCourier(
+                orderId = order.id,
+                courierPartner = cleanCourier,
+                awbNumber = cleanAwb,
+                trackingUrl = effectiveUrl,
+                estimatedDelivery = cleanEta,
+                trackingNote = note,
+                targetStatus = OrderStatus.SHIPPED
+            )
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "ORDER_DISPATCHED",
+                        targetId = order.id,
+                        summary = "Dispatched #${order.id.takeLast(6).uppercase()} via $cleanCourier${if (cleanAwb.isNotBlank()) " (AWB: $cleanAwb)" else ""}"
+                    )
+                    _statusBanner.value = "Order shipped via $cleanCourier!"
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.message ?: "Failed to dispatch order"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminSaveDeliveryPartner(
+        name: String,
+        email: String,
+        phone: String,
+        vehicle: String,
+        active: Boolean = true
+    ) {
+        if (!isFounderAccount) {
+            _statusBanner.value = "Only Founder Tribhuvan Goyal can manage delivery riders."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.saveDeliveryPartner(name, email, phone, vehicle, active)
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "RIDER_SAVED",
+                        targetId = email.trim().lowercase(),
+                        summary = "Saved delivery partner ${name.trim()} (${email.trim().lowercase()})"
+                    )
+                    _statusBanner.value = "${name.trim()} added to Trivokart Delivery fleet!"
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to save delivery partner" }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminToggleDeliveryPartnerActive(partner: DeliveryPartner) {
+        if (!isFounderAccount) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val nextActive = !partner.active
+            repository.saveDeliveryPartner(
+                name = partner.name,
+                email = partner.email,
+                phone = partner.phone,
+                vehicle = partner.vehicle,
+                active = nextActive
+            )
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "RIDER_STATUS_TOGGLED",
+                        targetId = partner.email,
+                        summary = "${partner.name} marked ${if (nextActive) "Active" else "Paused"}"
+                    )
+                    _statusBanner.value = "${partner.name} is now ${if (nextActive) "Active" else "Paused"}"
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to update rider status" }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminDeleteDeliveryPartner(partner: DeliveryPartner) {
+        if (!isFounderAccount) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.deleteDeliveryPartner(partner.email)
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "RIDER_REMOVED",
+                        targetId = partner.email,
+                        summary = "Removed delivery partner ${partner.name} (${partner.email})"
+                    )
+                    _statusBanner.value = "${partner.name} removed from fleet"
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to remove rider" }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminAssignOwnRider(
+        order: Order,
+        rider: DeliveryPartner,
+        estimatedDelivery: String
+    ) {
+        if (!isFounderAccount) {
+            _statusBanner.value = "Only Founder Tribhuvan Goyal can assign delivery riders."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val otp = AdminSecurityHelper.generateFourDigitOtp()
+            val otpHash = AdminSecurityHelper.hashDeliveryOtp(order.id, otp)
+            repository.assignOrderToOwnRider(
+                order = order,
+                rider = rider,
+                estimatedDelivery = estimatedDelivery,
+                otp = otp,
+                otpHash = otpHash
+            )
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "OWN_RIDER_ASSIGNED",
+                        targetId = order.id,
+                        summary = "Assigned #${order.id.takeLast(6).uppercase()} to ${rider.name} (${rider.email})"
+                    )
+                    _statusBanner.value = "Assigned to ${rider.name}! Customer got 4-digit Delivery OTP."
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to assign delivery rider" }
+            _isBusy.value = false
+        }
+    }
+
+    fun riderStartDelivery(order: Order) {
+        val riderName = myRiderProfile.value?.name
+            ?.ifBlank { currentUserName }
+            ?: currentUserName.ifBlank { "Trivokart Partner" }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.riderMarkOutForDelivery(order, riderName)
+                .onSuccess {
+                    _statusBanner.value = "Order #${order.id.takeLast(6).uppercase()} marked Out for Delivery!"
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Could not start delivery" }
+            _isBusy.value = false
+        }
+    }
+
+    fun riderCompleteDelivery(order: Order, enteredOtp: String) {
+        val riderName = myRiderProfile.value?.name
+            ?.ifBlank { currentUserName }
+            ?: currentUserName.ifBlank { "Trivokart Partner" }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.riderCompleteDeliveryWithOtp(order, enteredOtp, riderName)
+                .onSuccess {
+                    _statusBanner.value = "Order #${order.id.takeLast(6).uppercase()} delivered & OTP verified!"
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "OTP verification failed" }
+            _isBusy.value = false
+        }
+    }
+
+    fun submitRiderOnboardingRequest(
+        name: String,
+        phone: String,
+        vehicle: String,
+        city: String
+    ) {
+        if (!isEmailVerified || currentUserEmail.isBlank()) {
+            _statusBanner.value = "Please sign in with a verified Google account first."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.submitDeliveryPartnerRequest(
+                name = name,
+                email = currentUserEmail,
+                phone = phone,
+                vehicle = vehicle,
+                city = city
+            )
+                .onSuccess {
+                    _statusBanner.value = "Application sent! Ask CEO Tribhuvan Goyal for your 6-digit Activation OTP."
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to submit application" }
+            _isBusy.value = false
+        }
+    }
+
+    fun verifyAndActivateRiderOtp(enteredOtp: String) {
+        val request = myDeliveryRequest.value
+        if (request == null) {
+            _statusBanner.value = "No pending rider application found for $currentUserEmail."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.activateDeliveryPartnerWithOtp(request, enteredOtp)
+                .onSuccess {
+                    _statusBanner.value = "Welcome to Trivokart Delivery! Your rider account is now active."
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "OTP activation failed" }
+            _isBusy.value = false
+        }
+    }
+
+    fun riderToggleOnlineStatus(online: Boolean) {
+        val profile = myRiderProfile.value ?: return
+        if (!profile.active) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.toggleRiderOnlineStatus(profile.email, online)
+                .onSuccess {
+                    _statusBanner.value = if (online) {
+                        "You are now ONLINE and ready for deliveries!"
+                    } else {
+                        "You are now OFFLINE."
+                    }
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to update duty status" }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminApproveRiderRequest(request: DeliveryPartnerRequest) {
+        if (!isFounderAccount) {
+            _statusBanner.value = "Only Founder Tribhuvan Goyal can approve riders."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val otp6 = AdminSecurityHelper.generateSixDigitOtp()
+            val otpHash = AdminSecurityHelper.hashOnboardingOtp(request.email, otp6)
+            repository.approveDeliveryPartnerRequest(request, otp6, otpHash)
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "RIDER_OTP_APPROVED",
+                        targetId = request.email,
+                        summary = "Issued 6-digit onboarding OTP for ${request.name} (${request.email})"
+                    )
+                    _statusBanner.value = "OTP $otp6 generated for ${request.name}! Share it so they can start."
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to approve rider request" }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminRejectRiderRequest(request: DeliveryPartnerRequest, reason: String) {
+        if (!isFounderAccount) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.rejectDeliveryPartnerRequest(request.email, reason)
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "RIDER_REQUEST_REJECTED",
+                        targetId = request.email,
+                        summary = "Declined rider request from ${request.name} (${request.email})"
+                    )
+                    _statusBanner.value = "Request from ${request.name} declined."
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to reject request" }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminIssueDirectRiderInvite(
+        name: String,
+        email: String,
+        phone: String,
+        vehicle: String,
+        city: String
+    ) {
+        if (!isFounderAccount) {
+            _statusBanner.value = "Only Founder Tribhuvan Goyal can issue rider OTP invites."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val otp6 = AdminSecurityHelper.generateSixDigitOtp()
+            val otpHash = AdminSecurityHelper.hashOnboardingOtp(email, otp6)
+            repository.issueDirectRiderInviteOtp(name, email, phone, vehicle, city, otp6, otpHash)
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "RIDER_OTP_INVITE",
+                        targetId = email.trim().lowercase(),
+                        summary = "Issued direct 6-digit OTP invite for ${name.trim()} (${email.trim().lowercase()})"
+                    )
+                    _statusBanner.value = "OTP $otp6 created for ${name.trim()}! Share via WhatsApp/Call."
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to create rider OTP invite" }
             _isBusy.value = false
         }
     }

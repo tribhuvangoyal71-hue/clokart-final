@@ -35,6 +35,22 @@ service cloud.firestore {
       return isBootstrappedAdmin();
     }
 
+    function isValidRiderId(id) {
+      return id is string &&
+             id.size() >= 3 &&
+             id.size() <= 120 &&
+             id.matches('^[a-z0-9._+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function isApprovedRider() {
+      return isSignedIn() &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email_verified == true &&
+             'email' in request.auth.token &&
+             exists(/databases/$(database)/documents/delivery_partners/$(request.auth.token.email.lower())) &&
+             get(/databases/$(database)/documents/delivery_partners/$(request.auth.token.email.lower())).data.active == true;
+    }
+
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
@@ -129,20 +145,8 @@ service cloud.firestore {
              data.totalInr <= expectedTotal + 0.01;
     }
 
-    function isValidOrder(data) {
-      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
-             data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
-             data.customerPhone is string && data.customerPhone.size() >= 5 && data.customerPhone.size() <= 20 &&
-             data.shippingAddress is string && data.shippingAddress.size() >= 5 && data.shippingAddress.size() <= 400 &&
-             data.paymentMethod in ['ONLINE', 'COD'] &&
-             data.paymentStatus in ['PAID', 'PENDING_COD', 'UPI_VERIFY_PENDING', 'REFUNDED'] &&
-             data.paymentRef is string && data.paymentRef.size() <= 80 &&
-             (!('upiTxnRef' in data) || (data.upiTxnRef is string && data.upiTxnRef.size() <= 80)) &&
-             data.subtotalInr is number && data.subtotalInr > 0 && data.subtotalInr <= 100000000 &&
-             data.deliveryFeeInr is number && data.deliveryFeeInr >= 0 && data.deliveryFeeInr <= 10000 &&
-             (!('discountInr' in data) || (data.discountInr is number && data.discountInr >= 0 && data.discountInr <= data.subtotalInr * 0.5 && data.discountInr <= 5000)) &&
-             (!('couponCode' in data) || (data.couponCode is string && data.couponCode.size() <= 30)) &&
-             data.totalInr is number && data.totalInr > 0 && data.totalInr <= 100000000 &&
+    function isValidOrderMutableFields(data) {
+      return data.paymentStatus in ['PAID', 'PENDING_COD', 'UPI_VERIFY_PENDING', 'REFUNDED'] &&
              data.status in [
                'PLACED', 'PACKING', 'SHIPPED', 'DELIVERED',
                'RETURN_REQUESTED', 'REPLACEMENT_REQUESTED',
@@ -152,7 +156,56 @@ service cloud.firestore {
              (!('returnType' in data) || data.returnType in ['', 'RETURN', 'REPLACEMENT']) &&
              (!('returnReason' in data) || (data.returnReason is string && data.returnReason.size() <= 300)) &&
              data.trackingNote is string && data.trackingNote.size() <= 250 &&
+             (!('courierPartner' in data) || (data.courierPartner is string && data.courierPartner.size() <= 60)) &&
+             (!('awbNumber' in data) || (data.awbNumber is string && data.awbNumber.matches('^$|^[a-zA-Z0-9\\-_]{3,60}$'))) &&
+             (!('trackingUrl' in data) || (data.trackingUrl is string && data.trackingUrl.matches('^$|^https://.{4,280}$'))) &&
+             (!('estimatedDelivery' in data) || (data.estimatedDelivery is string && data.estimatedDelivery.size() <= 80)) &&
+             (!('assignedRiderEmail' in data) || (data.assignedRiderEmail is string && data.assignedRiderEmail.size() <= 120)) &&
+             (!('assignedRiderName' in data) || (data.assignedRiderName is string && data.assignedRiderName.size() <= 80)) &&
+             (!('assignedRiderPhone' in data) || (data.assignedRiderPhone is string && data.assignedRiderPhone.size() <= 20)) &&
+             (!('deliveryOtpHash' in data) || (data.deliveryOtpHash is string && data.deliveryOtpHash.size() <= 64)) &&
+             (!('deliveryOtpEnteredHash' in data) || (data.deliveryOtpEnteredHash is string && data.deliveryOtpEnteredHash.size() <= 64));
+    }
+
+    function isValidOrder(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
+             data.customerPhone is string && data.customerPhone.size() >= 5 && data.customerPhone.size() <= 20 &&
+             data.shippingAddress is string && data.shippingAddress.size() >= 5 && data.shippingAddress.size() <= 400 &&
+             data.paymentMethod in ['ONLINE', 'COD'] &&
+             data.paymentRef is string && data.paymentRef.size() <= 80 &&
+             (!('upiTxnRef' in data) || (data.upiTxnRef is string && data.upiTxnRef.size() <= 80)) &&
+             data.subtotalInr is number && data.subtotalInr > 0 && data.subtotalInr <= 100000000 &&
+             data.deliveryFeeInr is number && data.deliveryFeeInr >= 0 && data.deliveryFeeInr <= 10000 &&
+             (!('discountInr' in data) || (data.discountInr is number && data.discountInr >= 0 && data.discountInr <= data.subtotalInr * 0.5 && data.discountInr <= 5000)) &&
+             (!('couponCode' in data) || (data.couponCode is string && data.couponCode.size() <= 30)) &&
+             data.totalInr is number && data.totalInr > 0 && data.totalInr <= 100000000 &&
+             isValidOrderMutableFields(data) &&
              data.items is list && data.items.size() >= 1 && data.items.size() <= 6 && data.items[0] is map;
+    }
+
+    function isValidDeliveryPartner(data, riderEmail) {
+      return data.email is string && data.email == riderEmail &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+             data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 20 &&
+             data.vehicle is string && data.vehicle.size() <= 60 &&
+             data.active is bool &&
+             (!('online' in data) || data.online is bool) &&
+             (!('activationOtpHash' in data) || (data.activationOtpHash is string && data.activationOtpHash.size() <= 64)) &&
+             data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 128;
+    }
+
+    function isValidDeliveryRequest(data, riderEmail) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.email is string && data.email == riderEmail &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+             data.phone is string && data.phone.size() >= 5 && data.phone.size() <= 20 &&
+             data.vehicle is string && data.vehicle.size() >= 2 && data.vehicle.size() <= 60 &&
+             data.city is string && data.city.size() >= 2 && data.city.size() <= 80 &&
+             data.status in ['PENDING', 'APPROVED_OTP_SENT', 'ACTIVATED', 'REJECTED'] &&
+             (!('otpHash' in data) || (data.otpHash is string && data.otpHash.size() <= 64)) &&
+             (!('approvedBy' in data) || (data.approvedBy is string && data.approvedBy.size() <= 128)) &&
+             (!('rejectedReason' in data) || (data.rejectedReason is string && data.rejectedReason.size() <= 200));
     }
 
     function isValidAdminConfig(data) {
@@ -330,12 +383,37 @@ service cloud.firestore {
 
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(productId);
       }
+
+      // Customer-private 4-digit delivery OTPs (riders CANNOT read these; only customer owner or CEO)
+      match /delivery_otps/{orderId} {
+        allow get: if isValidId(userId) && isValidId(orderId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+
+        allow create, update: if isAdmin() &&
+                                 isValidId(userId) &&
+                                 isValidId(orderId) &&
+                                 incoming().orderId == orderId &&
+                                 incoming().otp is string &&
+                                 incoming().otp.matches('^[0-9]{4}$') &&
+                                 (!('riderName' in incoming()) || (incoming().riderName is string && incoming().riderName.size() <= 80)) &&
+                                 incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+
+        allow delete: if isOwner(userId) || isAdmin();
+      }
     }
 
-    // Orders: Server-enforced product pricing, totals, coupons, and UPI_VERIFY_PENDING gate
+    // Orders: Server-enforced product pricing, totals, coupons, UPI_VERIFY_PENDING gate, and own-fleet rider access
     match /orders/{orderId} {
-      allow get: if isSignedIn() && isValidId(orderId) && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isBootstrappedAdmin());
+      allow get: if isSignedIn() && isValidId(orderId) && (
+        existing().userId == request.auth.uid ||
+        isAdmin() ||
+        ('assignedRiderEmail' in existing() && 'email' in request.auth.token && existing().assignedRiderEmail == request.auth.token.email.lower() && isApprovedRider())
+      );
+      allow list: if isSignedIn() && (
+        existing().userId == request.auth.uid ||
+        isBootstrappedAdmin() ||
+        ('assignedRiderEmail' in existing() && 'email' in request.auth.token && existing().assignedRiderEmail == request.auth.token.email.lower() && isApprovedRider())
+      );
 
       allow create: if isSignedIn() &&
                        isValidId(orderId) &&
@@ -376,16 +454,47 @@ service cloud.firestore {
 
       allow update: if isSignedIn() &&
                        isValidId(orderId) &&
-                       isValidOrder(incoming()) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().items == existing().items &&
-                       incoming().totalInr == existing().totalInr &&
+                       isValidOrderMutableFields(incoming()) &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        (
                          (
                            isAdmin() &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'trackingNote', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'paymentStatus', 'trackingNote',
+                             'courierPartner', 'awbNumber', 'trackingUrl', 'estimatedDelivery',
+                             'assignedRiderEmail', 'assignedRiderName', 'assignedRiderPhone',
+                             'deliveryOtpHash', 'deliveryOtpEnteredHash',
+                             'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           'assignedRiderEmail' in existing() &&
+                           'email' in request.auth.token &&
+                           existing().assignedRiderEmail == request.auth.token.email.lower() &&
+                           isApprovedRider() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'paymentStatus', 'trackingNote', 'deliveryOtpEnteredHash', 'updatedAt'
+                           ]) &&
+                           (
+                             (
+                               existing().status in ['PLACED', 'PACKING'] &&
+                               incoming().status == 'SHIPPED' &&
+                               incoming().paymentStatus == existing().paymentStatus
+                             ) ||
+                             (
+                               existing().status == 'SHIPPED' &&
+                               incoming().status == 'DELIVERED' &&
+                               (
+                                 !('deliveryOtpHash' in existing()) ||
+                                 existing().deliveryOtpHash == '' ||
+                                 ('deliveryOtpEnteredHash' in incoming() && incoming().deliveryOtpEnteredHash == existing().deliveryOtpHash)
+                               ) &&
+                               (
+                                 incoming().paymentStatus == existing().paymentStatus ||
+                                 (existing().paymentMethod == 'COD' && incoming().paymentStatus == 'PAID')
+                               )
+                             )
+                           )
                          ) ||
                          (
                            existing().userId == request.auth.uid &&
@@ -408,6 +517,160 @@ service cloud.firestore {
                        );
 
       allow delete: if false;
+    }
+
+    // Trivokart Own-Fleet Delivery Riders (managed by CEO, or self-activated with single-use CEO 6-digit OTP)
+    match /delivery_partners/{riderEmail} {
+      allow get: if isSignedIn() &&
+                    isValidRiderId(riderEmail) &&
+                    (
+                      isAdmin() ||
+                      ('email_verified' in request.auth.token &&
+                       request.auth.token.email_verified == true &&
+                       'email' in request.auth.token &&
+                       request.auth.token.email.lower() == riderEmail)
+                    );
+      allow list: if isBootstrappedAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidRiderId(riderEmail) &&
+                       isValidDeliveryPartner(incoming(), riderEmail) &&
+                       incoming().keys().hasAll(['email', 'name', 'phone', 'vehicle', 'active', 'addedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'email', 'name', 'phone', 'vehicle', 'active', 'online',
+                         'activationOtpHash', 'addedBy', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (isAdmin() && incoming().addedBy == request.auth.uid) ||
+                         (
+                           'email_verified' in request.auth.token &&
+                           request.auth.token.email_verified == true &&
+                           'email' in request.auth.token &&
+                           request.auth.token.email.lower() == riderEmail &&
+                           incoming().active == true &&
+                           'activationOtpHash' in incoming() &&
+                           incoming().activationOtpHash != '' &&
+                           exists(/databases/$(database)/documents/delivery_requests/$(riderEmail)) &&
+                           get(/databases/$(database)/documents/delivery_requests/$(riderEmail)).data.status == 'APPROVED_OTP_SENT' &&
+                           get(/databases/$(database)/documents/delivery_requests/$(riderEmail)).data.otpHash == incoming().activationOtpHash &&
+                           incoming().addedBy == get(/databases/$(database)/documents/delivery_requests/$(riderEmail)).data.approvedBy
+                         )
+                       );
+
+      allow update: if isSignedIn() &&
+                       isValidRiderId(riderEmail) &&
+                       isValidDeliveryPartner(incoming(), riderEmail) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (
+                           isAdmin() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'vehicle', 'active', 'online', 'addedBy', 'updatedAt'])
+                         ) ||
+                         (
+                           'email_verified' in request.auth.token &&
+                           request.auth.token.email_verified == true &&
+                           'email' in request.auth.token &&
+                           request.auth.token.email.lower() == riderEmail &&
+                           existing().active == true &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['online', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if isAdmin() && isValidRiderId(riderEmail);
+    }
+
+    // Zomato/Swiggy-style Open Delivery Partner Requests (verified Google users apply; ONLY CEO grants OTP permission)
+    match /delivery_requests/{riderEmail} {
+      allow get: if isSignedIn() &&
+                    isValidRiderId(riderEmail) &&
+                    (
+                      isAdmin() ||
+                      ('email_verified' in request.auth.token &&
+                       request.auth.token.email_verified == true &&
+                       'email' in request.auth.token &&
+                       request.auth.token.email.lower() == riderEmail)
+                    );
+      allow list: if isBootstrappedAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidRiderId(riderEmail) &&
+                       isValidDeliveryRequest(incoming(), riderEmail) &&
+                       incoming().keys().hasAll(['uid', 'email', 'name', 'phone', 'vehicle', 'city', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'uid', 'email', 'name', 'phone', 'vehicle', 'city',
+                         'status', 'otpHash', 'approvedBy', 'rejectedReason', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         isAdmin() ||
+                         (
+                           'email_verified' in request.auth.token &&
+                           request.auth.token.email_verified == true &&
+                           'email' in request.auth.token &&
+                           request.auth.token.email.lower() == riderEmail &&
+                           incoming().uid == request.auth.uid &&
+                           incoming().status == 'PENDING' &&
+                           (!('otpHash' in incoming()) || incoming().otpHash == '') &&
+                           (!('approvedBy' in incoming()) || incoming().approvedBy == '')
+                         )
+                       );
+
+      allow update: if isSignedIn() &&
+                       isValidRiderId(riderEmail) &&
+                       isValidDeliveryRequest(incoming(), riderEmail) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (
+                           isAdmin() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'phone', 'vehicle', 'city', 'status', 'otpHash', 'approvedBy', 'rejectedReason', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           'email_verified' in request.auth.token &&
+                           request.auth.token.email_verified == true &&
+                           'email' in request.auth.token &&
+                           request.auth.token.email.lower() == riderEmail &&
+                           (
+                             (
+                               existing().status in ['PENDING', 'REJECTED'] &&
+                               incoming().status == 'PENDING' &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'uid', 'name', 'phone', 'vehicle', 'city', 'status', 'rejectedReason', 'updatedAt'
+                               ])
+                             ) ||
+                             (
+                               existing().status == 'APPROVED_OTP_SENT' &&
+                               incoming().status == 'ACTIVATED' &&
+                               existsAfter(/databases/$(database)/documents/delivery_partners/$(riderEmail)) &&
+                               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                             )
+                           )
+                         )
+                       );
+
+      allow delete: if isAdmin() && isValidRiderId(riderEmail);
+    }
+
+    // CEO-only plaintext 6-digit Activation OTPs (never readable by applicants or riders)
+    match /delivery_otp_codes/{riderEmail} {
+      allow get: if isAdmin() && isValidRiderId(riderEmail);
+      allow list: if isBootstrappedAdmin();
+
+      allow create, update: if isAdmin() &&
+                               isValidRiderId(riderEmail) &&
+                               incoming().email == riderEmail &&
+                               incoming().otp is string &&
+                               incoming().otp.matches('^[0-9]{6}$') &&
+                               (!('riderName' in incoming()) || (incoming().riderName is string && incoming().riderName.size() <= 80)) &&
+                               incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+
+      allow delete: if isAdmin() && isValidRiderId(riderEmail);
     }
 
     // CEO Security Vault config with 2FA & persistent brute-force lockout (strictly Admin-only)

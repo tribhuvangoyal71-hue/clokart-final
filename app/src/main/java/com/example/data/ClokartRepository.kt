@@ -6,9 +6,14 @@ import com.example.model.AdminActivityLog
 import com.example.model.AdminSecurityConfig
 import com.example.model.CartItem
 import com.example.model.ClokartCatalog
+import com.example.model.ClokartCourierCatalog
 import com.example.model.ClokartPromotions
+import com.example.model.DeliveryActivationOtp
+import com.example.model.DeliveryPartner
+import com.example.model.DeliveryPartnerRequest
 import com.example.model.FOUNDER_EMAIL
 import com.example.model.Order
+import com.example.model.OrderDeliveryOtp
 import com.example.model.OrderLineItem
 import com.example.model.OrderReturnType
 import com.example.model.OrderStatus
@@ -627,6 +632,738 @@ class ClokartRepository(
                 updates["paymentStatus"] = paymentStatus
             }
             db.collection("orders").document(orderId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun dispatchOrderWithCourier(
+        orderId: String,
+        courierPartner: String,
+        awbNumber: String,
+        trackingUrl: String,
+        estimatedDelivery: String,
+        trackingNote: String,
+        targetStatus: OrderStatus = OrderStatus.SHIPPED
+    ): Result<Unit> {
+        val path = "orders/$orderId"
+        return try {
+            requireUserId()
+            val cleanCourier = courierPartner.trim().take(60)
+            val cleanAwb = ClokartCourierCatalog.sanitizeAwb(awbNumber)
+            require(ClokartCourierCatalog.isValidAwbOrBlank(cleanAwb)) {
+                "AWB number must be 3–60 letters/digits (or leave blank for local delivery)."
+            }
+            val cleanUrl = trackingUrl.trim().take(280)
+            require(ClokartCourierCatalog.isValidHttpsUrlOrBlank(cleanUrl)) {
+                "Tracking URL must start with https:// (or leave blank)."
+            }
+            val cleanEta = estimatedDelivery.trim().take(80)
+            val updates = mapOf<String, Any>(
+                "status" to targetStatus.name,
+                "courierPartner" to cleanCourier,
+                "awbNumber" to cleanAwb,
+                "trackingUrl" to cleanUrl,
+                "estimatedDelivery" to cleanEta,
+                "trackingNote" to trackingNote.trim().take(250),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("orders").document(orderId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeAllDeliveryPartners(): Flow<List<DeliveryPartner>> = flow {
+        val uid = requireUserId()
+        val path = "delivery_partners"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        DeliveryPartner::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(
+                        compareByDescending<DeliveryPartner> { it.active }
+                            .thenBy { it.name.lowercase() }
+                    )
+                }
+                .catch { error ->
+                    logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeMyDeliveryPartnerProfile(email: String): Flow<DeliveryPartner?> = flow {
+        val uid = requireUserId()
+        val normalized = email.trim().lowercase()
+        if (normalized.isBlank()) {
+            emit(null)
+            return@flow
+        }
+        val path = "delivery_partners/$normalized"
+        emitAll(
+            db.collection("delivery_partners").document(normalized)
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            DeliveryPartner::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else {
+                        null
+                    }
+                }
+                .catch { error ->
+                    // Non-riders get permission denied when probing delivery_partners/{email}; emit null safely
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        emit(null)
+                    } else {
+                        logStreamErrorIfAuthenticated(error, OperationType.GET, path, uid)
+                        throw error
+                    }
+                }
+        )
+    }
+
+    suspend fun saveDeliveryPartner(
+        name: String,
+        email: String,
+        phone: String,
+        vehicle: String,
+        active: Boolean = true
+    ): Result<Unit> {
+        val cleanEmail = email.trim().lowercase()
+        val path = "delivery_partners/$cleanEmail"
+        return try {
+            val uid = requireUserId()
+            require(cleanEmail.matches(Regex("^[a-z0-9._+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"))) {
+                "Enter a valid rider Gmail address (e.g. raju@gmail.com)."
+            }
+            val cleanName = name.trim().take(80)
+            require(cleanName.length >= 2) { "Rider name must be at least 2 characters." }
+            val cleanPhone = phone.trim().take(20)
+            require(cleanPhone.length >= 5) { "Enter a valid rider mobile number." }
+            val cleanVehicle = vehicle.trim().ifBlank { "Bike • Local Hub" }.take(60)
+
+            val docRef = db.collection("delivery_partners").document(cleanEmail)
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                docRef.update(
+                    mapOf(
+                        "name" to cleanName,
+                        "phone" to cleanPhone,
+                        "vehicle" to cleanVehicle,
+                        "active" to active,
+                        "addedBy" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(
+                    mapOf(
+                        "email" to cleanEmail,
+                        "name" to cleanName,
+                        "phone" to cleanPhone,
+                        "vehicle" to cleanVehicle,
+                        "active" to active,
+                        "online" to true,
+                        "addedBy" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteDeliveryPartner(riderEmail: String): Result<Unit> {
+        val cleanEmail = riderEmail.trim().lowercase()
+        val path = "delivery_partners/$cleanEmail"
+        return try {
+            requireUserId()
+            val batch = db.batch()
+            batch.delete(db.collection("delivery_partners").document(cleanEmail))
+            batch.delete(db.collection("delivery_requests").document(cleanEmail))
+            batch.delete(db.collection("delivery_otp_codes").document(cleanEmail))
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeMyDeliveryRequest(email: String): Flow<DeliveryPartnerRequest?> = flow {
+        val uid = requireUserId()
+        val normalized = email.trim().lowercase()
+        if (normalized.isBlank()) {
+            emit(null)
+            return@flow
+        }
+        val path = "delivery_requests/$normalized"
+        emitAll(
+            db.collection("delivery_requests").document(normalized)
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            DeliveryPartnerRequest::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else {
+                        null
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        emit(null)
+                    } else {
+                        logStreamErrorIfAuthenticated(error, OperationType.GET, path, uid)
+                        throw error
+                    }
+                }
+        )
+    }
+
+    suspend fun submitDeliveryPartnerRequest(
+        name: String,
+        email: String,
+        phone: String,
+        vehicle: String,
+        city: String
+    ): Result<Unit> {
+        val cleanEmail = email.trim().lowercase()
+        val path = "delivery_requests/$cleanEmail"
+        return try {
+            val uid = requireUserId()
+            require(cleanEmail.matches(Regex("^[a-z0-9._+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"))) {
+                "Verified Gmail address required to join Trivokart Delivery."
+            }
+            val cleanName = name.trim().take(80)
+            require(cleanName.length >= 2) { "Enter your full name (at least 2 characters)." }
+            val cleanPhone = phone.trim().take(20)
+            require(cleanPhone.length >= 5) { "Enter a valid mobile number." }
+            val cleanVehicle = vehicle.trim().ifBlank { "Bike" }.take(60)
+            require(cleanVehicle.length >= 2) { "Select your delivery vehicle." }
+            val cleanCity = city.trim().take(80)
+            require(cleanCity.length >= 2) { "Enter your city / delivery area." }
+
+            val docRef = db.collection("delivery_requests").document(cleanEmail)
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                val existingStatus = existing.getString("status") ?: "PENDING"
+                if (existingStatus == "APPROVED_OTP_SENT") {
+                    throw IllegalStateException("Already approved! Enter the 6-digit OTP from CEO Tribhuvan Goyal.")
+                }
+                if (existingStatus == "ACTIVATED") {
+                    throw IllegalStateException("Your rider account is already active.")
+                }
+                docRef.update(
+                    mapOf(
+                        "uid" to uid,
+                        "name" to cleanName,
+                        "phone" to cleanPhone,
+                        "vehicle" to cleanVehicle,
+                        "city" to cleanCity,
+                        "status" to "PENDING",
+                        "rejectedReason" to "",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(
+                    mapOf(
+                        "uid" to uid,
+                        "email" to cleanEmail,
+                        "name" to cleanName,
+                        "phone" to cleanPhone,
+                        "vehicle" to cleanVehicle,
+                        "city" to cleanCity,
+                        "status" to "PENDING",
+                        "otpHash" to "",
+                        "approvedBy" to "",
+                        "rejectedReason" to "",
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeAllDeliveryRequestsForAdmin(): Flow<List<DeliveryPartnerRequest>> = flow {
+        val uid = requireUserId()
+        val path = "delivery_requests"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        DeliveryPartnerRequest::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(
+                        compareBy<DeliveryPartnerRequest> { req ->
+                            when (req.status) {
+                                "PENDING" -> 0
+                                "APPROVED_OTP_SENT" -> 1
+                                "REJECTED" -> 2
+                                else -> 3
+                            }
+                        }.thenByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+                    )
+                }
+                .catch { error ->
+                    logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeAllActivationOtpsForAdmin(): Flow<Map<String, String>> = flow {
+        val uid = requireUserId()
+        val path = "delivery_otp_codes"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        DeliveryActivationOtp::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).associate { item ->
+                        (item.email.ifBlank { item.id }).trim().lowercase() to item.otp
+                    }
+                }
+                .catch { error ->
+                    logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun approveDeliveryPartnerRequest(
+        request: DeliveryPartnerRequest,
+        otp6: String,
+        otpHash: String
+    ): Result<Unit> {
+        val cleanEmail = request.email.trim().lowercase()
+        val path = "delivery_requests/$cleanEmail"
+        return try {
+            val uid = requireUserId()
+            require(otp6.matches(Regex("^[0-9]{6}$"))) { "OTP must be 6 digits." }
+            val batch = db.batch()
+            val reqRef = db.collection("delivery_requests").document(cleanEmail)
+            batch.update(
+                reqRef,
+                mapOf(
+                    "status" to "APPROVED_OTP_SENT",
+                    "otpHash" to otpHash,
+                    "approvedBy" to uid,
+                    "rejectedReason" to "",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            val otpRef = db.collection("delivery_otp_codes").document(cleanEmail)
+            batch.set(
+                otpRef,
+                mapOf(
+                    "email" to cleanEmail,
+                    "riderName" to request.name.trim().take(80),
+                    "otp" to otp6,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.delete(db.collection("delivery_partners").document(cleanEmail))
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun issueDirectRiderInviteOtp(
+        name: String,
+        email: String,
+        phone: String,
+        vehicle: String,
+        city: String,
+        otp6: String,
+        otpHash: String
+    ): Result<Unit> {
+        val cleanEmail = email.trim().lowercase()
+        val path = "delivery_requests/$cleanEmail"
+        return try {
+            val uid = requireUserId()
+            require(cleanEmail.matches(Regex("^[a-z0-9._+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"))) {
+                "Enter a valid rider Gmail address."
+            }
+            val cleanName = name.trim().take(80)
+            require(cleanName.length >= 2) { "Rider name must be at least 2 characters." }
+            val cleanPhone = phone.trim().take(20)
+            require(cleanPhone.length >= 5) { "Enter a valid mobile number." }
+            val cleanVehicle = vehicle.trim().ifBlank { "Bike" }.take(60)
+            val cleanCity = city.trim().ifBlank { "Local Hub" }.take(80)
+            require(otp6.matches(Regex("^[0-9]{6}$"))) { "OTP must be 6 digits." }
+
+            val reqRef = db.collection("delivery_requests").document(cleanEmail)
+            val existingReq = reqRef.get().await()
+            val batch = db.batch()
+            if (existingReq.exists()) {
+                batch.update(
+                    reqRef,
+                    mapOf(
+                        "name" to cleanName,
+                        "phone" to cleanPhone,
+                        "vehicle" to cleanVehicle,
+                        "city" to cleanCity,
+                        "status" to "APPROVED_OTP_SENT",
+                        "otpHash" to otpHash,
+                        "approvedBy" to uid,
+                        "rejectedReason" to "",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                batch.set(
+                    reqRef,
+                    mapOf(
+                        "uid" to "ceo_invite",
+                        "email" to cleanEmail,
+                        "name" to cleanName,
+                        "phone" to cleanPhone,
+                        "vehicle" to cleanVehicle,
+                        "city" to cleanCity,
+                        "status" to "APPROVED_OTP_SENT",
+                        "otpHash" to otpHash,
+                        "approvedBy" to uid,
+                        "rejectedReason" to "",
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            val otpRef = db.collection("delivery_otp_codes").document(cleanEmail)
+            batch.set(
+                otpRef,
+                mapOf(
+                    "email" to cleanEmail,
+                    "riderName" to cleanName,
+                    "otp" to otp6,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.delete(db.collection("delivery_partners").document(cleanEmail))
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun rejectDeliveryPartnerRequest(riderEmail: String, reason: String): Result<Unit> {
+        val cleanEmail = riderEmail.trim().lowercase()
+        val path = "delivery_requests/$cleanEmail"
+        return try {
+            requireUserId()
+            val cleanReason = reason.trim().ifBlank { "Not approved right now by CEO." }.take(200)
+            val batch = db.batch()
+            batch.update(
+                db.collection("delivery_requests").document(cleanEmail),
+                mapOf(
+                    "status" to "REJECTED",
+                    "otpHash" to "",
+                    "rejectedReason" to cleanReason,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.delete(db.collection("delivery_otp_codes").document(cleanEmail))
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun activateDeliveryPartnerWithOtp(
+        request: DeliveryPartnerRequest,
+        enteredOtp: String
+    ): Result<Unit> {
+        val cleanEmail = request.email.trim().lowercase()
+        val path = "delivery_partners/$cleanEmail"
+        return try {
+            requireUserId()
+            val cleanOtp = enteredOtp.filter { it.isDigit() }
+            require(cleanOtp.length == 6) {
+                "Enter the 6-digit Activation OTP from CEO Tribhuvan Goyal."
+            }
+            require(request.status == "APPROVED_OTP_SENT" && request.otpHash.isNotBlank()) {
+                "Your request is still waiting for CEO OTP approval."
+            }
+            val computedHash = AdminSecurityHelper.hashOnboardingOtp(cleanEmail, cleanOtp)
+            require(computedHash.equals(request.otpHash, ignoreCase = true)) {
+                "Wrong 6-digit Activation OTP. Please ask CEO Tribhuvan Goyal."
+            }
+            val vehicleSummary = "${request.vehicle.trim()} • ${request.city.trim()}"
+                .trim()
+                .trim('•', ' ')
+                .take(60)
+                .ifBlank { "Bike • Own Fleet" }
+
+            val batch = db.batch()
+            batch.set(
+                db.collection("delivery_partners").document(cleanEmail),
+                mapOf(
+                    "email" to cleanEmail,
+                    "name" to request.name.trim().take(80),
+                    "phone" to request.phone.trim().take(20),
+                    "vehicle" to vehicleSummary,
+                    "active" to true,
+                    "online" to true,
+                    "activationOtpHash" to computedHash,
+                    "addedBy" to request.approvedBy,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                db.collection("delivery_requests").document(cleanEmail),
+                mapOf(
+                    "status" to "ACTIVATED",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleRiderOnlineStatus(riderEmail: String, online: Boolean): Result<Unit> {
+        val cleanEmail = riderEmail.trim().lowercase()
+        val path = "delivery_partners/$cleanEmail"
+        return try {
+            requireUserId()
+            db.collection("delivery_partners").document(cleanEmail).update(
+                mapOf(
+                    "online" to online,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun assignOrderToOwnRider(
+        order: Order,
+        rider: DeliveryPartner,
+        estimatedDelivery: String,
+        otp: String,
+        otpHash: String
+    ): Result<Unit> {
+        val path = "orders/${order.id}"
+        return try {
+            requireUserId()
+            val cleanEmail = rider.email.trim().lowercase()
+            require(cleanEmail.isNotBlank() && order.userId.isNotBlank()) {
+                "Invalid rider or customer record."
+            }
+            val cleanEta = estimatedDelivery.trim().ifBlank { "Today / Tomorrow" }.take(80)
+            val nextStatus = if (order.status == OrderStatus.SHIPPED.name) {
+                OrderStatus.SHIPPED
+            } else {
+                OrderStatus.PACKING
+            }
+            val awbTag = "TRV-${order.id.takeLast(6).uppercase()}"
+            val batch = db.batch()
+            val orderRef = db.collection("orders").document(order.id)
+            batch.update(
+                orderRef,
+                mapOf(
+                    "status" to nextStatus.name,
+                    "courierPartner" to "Trivokart Delivery",
+                    "awbNumber" to awbTag,
+                    "trackingUrl" to "",
+                    "estimatedDelivery" to cleanEta,
+                    "assignedRiderEmail" to cleanEmail,
+                    "assignedRiderName" to rider.name.trim().take(80),
+                    "assignedRiderPhone" to rider.phone.trim().take(20),
+                    "deliveryOtpHash" to otpHash,
+                    "deliveryOtpEnteredHash" to "",
+                    "trackingNote" to "Assigned to Trivokart Partner ${rider.name.trim().take(40)} • ETA: $cleanEta".take(250),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            val otpRef = db.collection("users")
+                .document(order.userId)
+                .collection("delivery_otps")
+                .document(order.id)
+            batch.set(
+                otpRef,
+                mapOf(
+                    "orderId" to order.id,
+                    "otp" to otp,
+                    "riderName" to rider.name.trim().take(80),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeCustomerDeliveryOtps(userId: String): Flow<Map<String, String>> = flow {
+        val uid = requireUserId()
+        val path = "users/$userId/delivery_otps"
+        emitAll(
+            db.collection("users").document(userId).collection("delivery_otps")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        OrderDeliveryOtp::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).associate { item ->
+                        (item.orderId.ifBlank { item.id }) to item.otp
+                    }
+                }
+                .catch { error ->
+                    logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeRiderAssignedOrders(riderEmail: String): Flow<List<Order>> = flow {
+        val uid = requireUserId()
+        val normalized = riderEmail.trim().lowercase()
+        val path = "orders"
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("assignedRiderEmail", normalized)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        Order::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun riderMarkOutForDelivery(order: Order, riderName: String): Result<Unit> {
+        val path = "orders/${order.id}"
+        return try {
+            requireUserId()
+            val cleanRider = riderName.trim().ifBlank { "Trivokart Partner" }.take(40)
+            db.collection("orders").document(order.id).update(
+                mapOf(
+                    "status" to OrderStatus.SHIPPED.name,
+                    "trackingNote" to "Out for delivery with Trivokart Partner $cleanRider".take(250),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun riderCompleteDeliveryWithOtp(
+        order: Order,
+        enteredOtp: String,
+        riderName: String
+    ): Result<Unit> {
+        val path = "orders/${order.id}"
+        return try {
+            requireUserId()
+            val cleanOtp = enteredOtp.filter { it.isDigit() }
+            require(cleanOtp.length == 4) { "Enter the 4-digit Delivery OTP from customer's app." }
+            val enteredHash = AdminSecurityHelper.hashDeliveryOtp(order.id, cleanOtp)
+            if (order.deliveryOtpHash.isNotBlank()) {
+                require(enteredHash.equals(order.deliveryOtpHash, ignoreCase = true)) {
+                    "Wrong Delivery OTP. Ask customer to check Trivokart -> Orders."
+                }
+            }
+            val cleanRider = riderName.trim().ifBlank { "Trivokart Partner" }.take(40)
+            val nextPaymentStatus = if (order.paymentMethod == PaymentMethod.COD.name) {
+                "PAID"
+            } else {
+                order.paymentStatus
+            }
+            val payTag = if (order.paymentMethod == PaymentMethod.COD.name) {
+                " & ₹${order.totalInr.toInt()} COD collected"
+            } else {
+                ""
+            }
+            db.collection("orders").document(order.id).update(
+                mapOf(
+                    "status" to OrderStatus.DELIVERED.name,
+                    "paymentStatus" to nextPaymentStatus,
+                    "deliveryOtpEnteredHash" to enteredHash,
+                    "trackingNote" to "Delivered by $cleanRider (OTP verified$payTag)".take(250),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
