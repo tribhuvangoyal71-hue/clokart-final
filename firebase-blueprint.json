@@ -162,12 +162,18 @@
     },
     "AdminSecurityConfig": {
       "title": "AdminSecurityConfig",
-      "description": "CEO vault passcode hash configuration",
+      "description": "CEO vault passcode hash, 2FA TOTP, and brute-force lockout configuration",
       "type": "object",
       "properties": {
         "ceoEmail": { "type": "string", "description": "CEO security email" },
         "saltHex": { "type": "string", "description": "Random salt hex" },
-        "passwordHashHex": { "type": "string", "description": "SHA-256 salted password hash" },
+        "passwordHashHex": { "type": "string", "description": "PBKDF2-HMAC-SHA256 salted password hash" },
+        "hashAlgorithm": { "type": "string", "description": "PBKDF2_SHA256 or legacy SHA256" },
+        "twoFactorEnabled": { "type": "boolean", "description": "Whether TOTP 2FA is active" },
+        "totpSecretBase32": { "type": "string", "description": "Base32 TOTP 2FA secret key" },
+        "biometricQuickEnabled": { "type": "boolean", "description": "Founder quick biometric unlock preference" },
+        "failedAttempts": { "type": "integer", "description": "Consecutive failed unlock attempts" },
+        "lockedUntilEpochMs": { "type": "integer", "description": "Epoch ms until lockout expires" },
         "updatedBy": { "type": "string", "description": "Admin UID" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
@@ -180,6 +186,20 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AdminActivityLog": {
+      "title": "AdminActivityLog",
+      "description": "Append-only security and operations audit log for CEO actions",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "description": "Admin Firebase UID" },
+        "actorEmail": { "type": "string", "description": "Admin email" },
+        "actionType": { "type": "string", "description": "Action identifier e.g. VAULT_UNLOCK, UPI_VERIFIED" },
+        "targetId": { "type": "string", "description": "Optional affected document ID" },
+        "summary": { "type": "string", "description": "Human-readable audit description" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["actorUid", "actorEmail", "actionType", "summary", "createdAt"]
     },
     "StorePaymentSettings": {
       "title": "StorePaymentSettings",
@@ -232,11 +252,15 @@
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
-      "description": "Customer orders with UPI verification, tracking, and return/replacement lifecycle"
+      "description": "Customer orders with UPI verification, server-validated pricing, tracking, and return/replacement lifecycle"
     },
     "/admin_config/{configId}": {
       "schema": { "$ref": "#/entities/AdminSecurityConfig" },
-      "description": "CEO security vault configuration"
+      "description": "CEO security vault configuration with 2FA & lockout"
+    },
+    "/admin_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminActivityLog" },
+      "description": "Immutable append-only CEO security and operations audit logs"
     },
     "/store_settings/{settingId}": {
       "schema": { "$ref": "#/entities/StorePaymentSettings" },

@@ -179,6 +179,7 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
     val customerOrdersState by viewModel.customerOrdersState.collectAsStateWithLifecycle()
     val adminProductsState by viewModel.adminProductsState.collectAsStateWithLifecycle()
     val adminOrdersState by viewModel.adminOrdersState.collectAsStateWithLifecycle()
+    val adminLogsState by viewModel.adminLogsState.collectAsStateWithLifecycle()
     val merchantUpiSettings by viewModel.merchantUpiSettings.collectAsStateWithLifecycle()
     val aiMessages by aiViewModel.messages.collectAsStateWithLifecycle()
     val aiUiState by aiViewModel.uiState.collectAsStateWithLifecycle()
@@ -186,6 +187,7 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val selectedCategoryId by viewModel.selectedCategoryId.collectAsStateWithLifecycle()
     val ceoVaultUnlocked by viewModel.ceoVaultUnlocked.collectAsStateWithLifecycle()
+    val vaultFreshVerifiedAtMs by viewModel.vaultFreshVerifiedAtMs.collectAsStateWithLifecycle()
     val adminConfigLoaded by viewModel.adminConfigLoaded.collectAsStateWithLifecycle()
     val adminSecurityConfig by viewModel.adminSecurityConfig.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
@@ -485,16 +487,24 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             isFounderAccount = viewModel.isFounderAccount,
                             currentUserEmail = viewModel.currentUserEmail,
                             vaultUnlocked = ceoVaultUnlocked,
+                            vaultFreshVerifiedAtMs = vaultFreshVerifiedAtMs,
                             adminConfigLoaded = adminConfigLoaded,
                             adminSecurityConfig = adminSecurityConfig,
                             adminProductsState = adminProductsState,
                             adminOrdersState = adminOrdersState,
+                            adminLogsState = adminLogsState,
                             merchantUpiSettings = merchantUpiSettings,
                             isBusy = isBusy,
                             onBack = { navController.popBackStack() },
                             onLoadConfig = viewModel::loadAdminSecurityConfig,
                             onSetupPassword = viewModel::setupOrUpdateCeoPassword,
                             onUnlockVault = viewModel::unlockCeoVault,
+                            onFastUnlockVault = viewModel::unlockCeoVaultFast,
+                            onMarkVaultFreshVerified = viewModel::markVaultFreshVerified,
+                            onVerifyVaultWithTotp = viewModel::verifyVaultWithTotpCode,
+                            onEnableTwoFactor = viewModel::enableTwoFactor,
+                            onDisableTwoFactor = viewModel::disableTwoFactor,
+                            onToggleBiometricQuick = viewModel::toggleBiometricQuick,
                             onLockVault = viewModel::lockCeoVault,
                             onSaveProduct = viewModel::adminSaveProduct,
                             onDeleteProduct = viewModel::adminDeleteProduct,
@@ -503,7 +513,8 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             onSaveMerchantUpi = viewModel::adminSaveMerchantUpiSettings,
                             onConfirmUpiPayment = viewModel::adminConfirmUpiPayment,
                             onHandleReturn = viewModel::adminHandleReturn,
-                            onRestockCancelledOrder = viewModel::adminRestockCancelledOrder
+                            onRestockCancelledOrder = viewModel::adminRestockCancelledOrder,
+                            onShowStatus = viewModel::showStatusMessage
                         )
                     }
 

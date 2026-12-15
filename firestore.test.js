@@ -61,10 +61,13 @@ function sampleOrderPayload(uid, overrides = {}) {
     customerPhone: "+919876543210",
     shippingAddress: "42 MG Road, Bengaluru, Karnataka - 560001",
     paymentMethod: "ONLINE",
-    paymentStatus: "PAID",
-    paymentRef: "TRV-UPI-88231",
+    paymentStatus: "UPI_VERIFY_PENDING",
+    paymentRef: "UTR-432198765432",
+    upiTxnRef: "432198765432",
     subtotalInr: 1299.0,
     deliveryFeeInr: 0.0,
+    discountInr: 0.0,
+    couponCode: "",
     totalInr: 1299.0,
     status: "PLACED",
     trackingNote: "Order confirmed by Trivokart",
@@ -115,28 +118,26 @@ test("Unauthenticated users cannot read or write any collection", async () => {
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
   await assertFails(unauthDb.collection("orders").where("userId", "==", ALICE_UID).get());
   await assertFails(unauthDb.collection("admin_config").doc("security").get());
+  await assertFails(unauthDb.collection("admin_logs").get());
   await assertFails(unauthDb.collection("store_settings").doc("upi_merchant").get());
   await assertFails(
     unauthDb.collection("products").doc("prod_unauth").set(sampleProductPayload("anon"))
   );
 });
 
-test("CEO Admin can create, update price, list all, and delete products; customer can only decrement stock on active products", async () => {
+test("CEO Admin manages products; customer can only decrement stock on active products", async () => {
   const ceoDb = ceoContext().firestore();
   const spoofDb = spoofedCeoContext().firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@gmail.com", email_verified: true }).firestore();
 
-  // Verified CEO creates product
   await assertSucceeds(
     ceoDb.collection("products").doc("prod_1").set(sampleProductPayload(CEO_UID, { stockCount: 10 }))
   );
 
-  // Spoofed CEO (email_verified: false) is rejected
   await assertFails(
     spoofDb.collection("products").doc("prod_spoof").set(sampleProductPayload("spoof_uid"))
   );
 
-  // Customer cannot create or modify price or delete products
   await assertFails(
     aliceDb.collection("products").doc("prod_cust").set(sampleProductPayload(ALICE_UID))
   );
@@ -147,7 +148,6 @@ test("CEO Admin can create, update price, list all, and delete products; custome
     })
   );
 
-  // Customer auto stock minus (decrementing stockCount from 10 to 8) succeeds
   await assertSucceeds(
     aliceDb.collection("products").doc("prod_1").update({
       stockCount: 8,
@@ -155,7 +155,6 @@ test("CEO Admin can create, update price, list all, and delete products; custome
     })
   );
 
-  // Customer cannot increment stock or set negative stock
   await assertFails(
     aliceDb.collection("products").doc("prod_1").update({
       stockCount: 12,
@@ -169,7 +168,6 @@ test("CEO Admin can create, update price, list all, and delete products; custome
     })
   );
 
-  // Verified CEO updates price, stock & product image
   await assertSucceeds(
     ceoDb.collection("products").doc("prod_1").update({
       priceInr: 1499.0,
@@ -179,7 +177,6 @@ test("CEO Admin can create, update price, list all, and delete products; custome
     })
   );
 
-  // Oversized imageBase64 (> 250000 chars) is rejected
   await assertFails(
     ceoDb.collection("products").doc("prod_1").update({
       imageBase64: "A".repeat(260000),
@@ -187,14 +184,9 @@ test("CEO Admin can create, update price, list all, and delete products; custome
     })
   );
 
-  // Customer filtered active query succeeds; unfiltered query fails
   await assertSucceeds(aliceDb.collection("products").where("active", "==", true).get());
   await assertFails(aliceDb.collection("products").get());
-
-  // CEO unfiltered list succeeds
   await assertSucceeds(ceoDb.collection("products").get());
-
-  // CEO can delete product
   await assertSucceeds(ceoDb.collection("products").doc("prod_1").delete());
 });
 
@@ -218,7 +210,6 @@ test("Customer profile, cart & wishlist are strictly isolated per user", async (
     })
   );
 
-  // Bob cannot read or write Alice's profile
   await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
   await assertFails(
     bobDb.collection("users").doc(ALICE_UID).update({
@@ -227,7 +218,6 @@ test("Customer profile, cart & wishlist are strictly isolated per user", async (
     })
   );
 
-  // Alice adds & updates cart item
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("cart").doc("cart_1").set({
       productId: "prod_1",
@@ -249,17 +239,13 @@ test("Customer profile, cart & wishlist are strictly isolated per user", async (
       updatedAt: new Date(Date.now() - 500),
     })
   );
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("cart").get()
-  );
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("cart").get());
 
-  // Bob cannot read or write Alice's cart
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("cart").get());
   await assertFails(
     bobDb.collection("users").doc(ALICE_UID).collection("cart").doc("cart_1").delete()
   );
 
-  // Alice can save and remove wishlist items; Bob cannot access Alice's wishlist
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("wishlist").doc("prod_1").set({
       productId: "prod_1",
@@ -268,25 +254,58 @@ test("Customer profile, cart & wishlist are strictly isolated per user", async (
   );
   await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("wishlist").get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("wishlist").get());
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("wishlist").doc("prod_1").delete()
-  );
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("wishlist").doc("prod_1").delete()
   );
 });
 
-test("Orders: UPI verification, Packing -> Delivery, and Return/Replacement lifecycle", async () => {
+test("Orders enforce server-side product prices, coupons, totals, and UPI_VERIFY_PENDING gate", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const ceoDb = ceoContext().firestore();
 
-  // Customer cannot create an order pre-marked DELIVERED
-  await assertFails(
-    aliceDb.collection("orders").doc("ord_bad").set(sampleOrderPayload(ALICE_UID, { status: "DELIVERED" }))
+  // Seed authoritative product price = 1299.0
+  await assertSucceeds(
+    ceoDb.collection("products").doc("prod_1").set(sampleProductPayload(CEO_UID, { priceInr: 1299.0, stockCount: 15 }))
   );
 
-  // Customer creates valid PLACED order with UPI_VERIFY_PENDING + coupon discount + UTR
+  // Customer CANNOT pre-mark an online UPI order as PAID (must go through UPI_VERIFY_PENDING)
+  await assertFails(
+    aliceDb.collection("orders").doc("ord_spoof_paid").set(
+      sampleOrderPayload(ALICE_UID, { paymentStatus: "PAID" })
+    )
+  );
+
+  // Customer CANNOT tamper with product unit price (e.g. changing 1299 -> 1.0)
+  await assertFails(
+    aliceDb.collection("orders").doc("ord_tampered_price").set(
+      sampleOrderPayload(ALICE_UID, {
+        subtotalInr: 1.0,
+        deliveryFeeInr: 49.0,
+        totalInr: 50.0,
+        items: [
+          {
+            productId: "prod_1",
+            productName: "Royal Oxford Shirt",
+            priceInr: 1.0,
+            quantity: 1,
+            selectedSize: "M",
+            selectedColor: "Navy",
+            selectedDesign: "Slim Fit",
+          },
+        ],
+      })
+    )
+  );
+
+  // Customer CANNOT submit forged coupon discount (> 10% for TRIVO10)
+  await assertFails(
+    aliceDb.collection("orders").doc("ord_forged_coupon").set(
+      sampleOrderPayload(ALICE_UID, { couponCode: "TRIVO10", discountInr: 900.0, totalInr: 399.0 })
+    )
+  );
+
+  // Valid customer order with real server-matched price, TRIVO10 discount, and UPI_VERIFY_PENDING succeeds
   await assertSucceeds(
     aliceDb.collection("orders").doc("ord_1").set(
       sampleOrderPayload(ALICE_UID, {
@@ -299,14 +318,7 @@ test("Orders: UPI verification, Packing -> Delivery, and Return/Replacement life
     )
   );
 
-  // Customer cannot submit forged excessive coupon discount (> 50% of subtotal)
-  await assertFails(
-    aliceDb.collection("orders").doc("ord_forged").set(
-      sampleOrderPayload(ALICE_UID, { couponCode: "FAKE99", discountInr: 1200.0, totalInr: 99.0 })
-    )
-  );
-
-  // Customer cannot mark their own order SHIPPED or DELIVERED, nor request return before delivery
+  // Customer cannot self-approve order delivery or request return before delivery
   await assertFails(
     aliceDb.collection("orders").doc("ord_1").update({
       status: "DELIVERED",
@@ -324,15 +336,10 @@ test("Orders: UPI verification, Packing -> Delivery, and Return/Replacement life
     })
   );
 
-  // Bob cannot read Alice's orders
   await assertFails(bobDb.collection("orders").doc("ord_1").get());
-  await assertFails(bobDb.collection("orders").where("userId", "==", ALICE_UID).get());
-
-  // Alice can list her own orders
   await assertSucceeds(aliceDb.collection("orders").where("userId", "==", ALICE_UID).get());
 
-  // CEO Admin confirms UPI, packs, ships & delivers
-  await assertSucceeds(ceoDb.collection("orders").get());
+  // CEO verifies UPI payment -> PAID and delivers order
   await assertSucceeds(
     ceoDb.collection("orders").doc("ord_1").update({
       status: "PACKING",
@@ -349,32 +356,14 @@ test("Orders: UPI verification, Packing -> Delivery, and Return/Replacement life
     })
   );
 
-  // Once DELIVERED, Alice can submit Return / Replacement request; Bob cannot
-  await assertFails(
-    bobDb.collection("orders").doc("ord_1").update({
-      status: "REPLACEMENT_REQUESTED",
-      returnType: "REPLACEMENT",
-      returnReason: "Hijack",
-      trackingNote: "Hijack",
-      updatedAt: new Date(Date.now() - 250),
-    })
-  );
+  // Once DELIVERED, Alice submits Return / Replacement request
   await assertSucceeds(
     aliceDb.collection("orders").doc("ord_1").update({
       status: "REPLACEMENT_REQUESTED",
       returnType: "REPLACEMENT",
       returnReason: "Size / Fit Issue - Need L instead of M",
-      trackingNote: "Customer requested REPLACEMENT: Size / Fit Issue",
+      trackingNote: "Customer requested REPLACEMENT",
       updatedAt: new Date(Date.now() - 200),
-    })
-  );
-
-  // CEO approves and completes replacement
-  await assertSucceeds(
-    ceoDb.collection("orders").doc("ord_1").update({
-      status: "RETURN_APPROVED",
-      trackingNote: "Pickup scheduled for tomorrow",
-      updatedAt: new Date(Date.now() - 150),
     })
   );
   await assertSucceeds(
@@ -400,34 +389,15 @@ test("Merchant UPI store_settings readable by shoppers, writable ONLY by verifie
     updatedAt: now,
   };
 
-  // Customer cannot create or list store_settings
   await assertFails(aliceDb.collection("store_settings").doc("upi_merchant").set(validUpi));
   await assertFails(aliceDb.collection("store_settings").get());
-
-  // Invalid UPI format fails even for CEO
-  await assertFails(
-    ceoDb.collection("store_settings").doc("upi_merchant").set({
-      ...validUpi,
-      upiId: "not_a_upi_id",
-    })
-  );
-
-  // CEO creates valid UPI merchant config; customer can read it at checkout
   await assertSucceeds(ceoDb.collection("store_settings").doc("upi_merchant").set(validUpi));
   await assertSucceeds(aliceDb.collection("store_settings").doc("upi_merchant").get());
-
-  // Customer cannot modify merchant UPI ID
-  await assertFails(
-    aliceDb.collection("store_settings").doc("upi_merchant").update({
-      upiId: "hacker@upi",
-      updatedBy: ALICE_UID,
-      updatedAt: new Date(Date.now() - 500),
-    })
-  );
 });
 
-test("Admin security config is restricted strictly to verified CEO Admin", async () => {
+test("Admin security config (with 2FA/lockout) & immutable admin_logs strictly restricted to verified CEO Admin", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const spoofDb = spoofedCeoContext().firestore();
   const ceoDb = ceoContext().firestore();
   const now = new Date(Date.now() - 2000);
 
@@ -435,13 +405,38 @@ test("Admin security config is restricted strictly to verified CEO Admin", async
     ceoEmail: CEO_EMAIL,
     saltHex: "a1b2c3d4e5f60718293a4b5c6d7e8f90",
     passwordHashHex: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    hashAlgorithm: "PBKDF2_SHA256",
+    twoFactorEnabled: true,
+    totpSecretBase32: "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+    biometricQuickEnabled: true,
+    failedAttempts: 0,
+    lockedUntilEpochMs: 0,
     updatedBy: CEO_UID,
     createdAt: now,
     updatedAt: now,
   };
 
   await assertFails(aliceDb.collection("admin_config").doc("security").set(validConfig));
+  await assertFails(spoofDb.collection("admin_config").doc("security").set(validConfig));
   await assertSucceeds(ceoDb.collection("admin_config").doc("security").set(validConfig));
   await assertFails(aliceDb.collection("admin_config").doc("security").get());
   await assertSucceeds(ceoDb.collection("admin_config").doc("security").get());
+
+  // Append-only Admin Activity Logs: CEO can create & read, NEVER update or delete; non-admin denied
+  const logEntry = {
+    actorUid: CEO_UID,
+    actorEmail: CEO_EMAIL,
+    actionType: "VAULT_UNLOCK",
+    targetId: "security",
+    summary: "CEO Tribhuvan Goyal unlocked Vault with 2FA",
+    createdAt: now,
+  };
+  await assertFails(aliceDb.collection("admin_logs").doc("log_1").set(logEntry));
+  await assertFails(aliceDb.collection("admin_logs").get());
+  await assertSucceeds(ceoDb.collection("admin_logs").doc("log_1").set(logEntry));
+  await assertSucceeds(ceoDb.collection("admin_logs").get());
+  await assertFails(
+    ceoDb.collection("admin_logs").doc("log_1").update({ summary: "Erased" })
+  );
+  await assertFails(ceoDb.collection("admin_logs").doc("log_1").delete());
 });

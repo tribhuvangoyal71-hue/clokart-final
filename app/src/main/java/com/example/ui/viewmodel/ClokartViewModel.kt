@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ClokartRepository
+import com.example.model.AdminActivityLog
 import com.example.model.AdminSecurityConfig
 import com.example.model.CartItem
 import com.example.model.ClokartPromotions
@@ -16,6 +17,7 @@ import com.example.model.PaymentMethod
 import com.example.model.Product
 import com.example.model.StorePaymentSettings
 import com.example.model.UserProfile
+import com.example.security.AdminSecurityHelper
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -61,6 +63,9 @@ class ClokartViewModel(
 
     private val _ceoVaultUnlocked = MutableStateFlow(false)
     val ceoVaultUnlocked: StateFlow<Boolean> = _ceoVaultUnlocked.asStateFlow()
+
+    private val _vaultFreshVerifiedAtMs = MutableStateFlow(0L)
+    val vaultFreshVerifiedAtMs: StateFlow<Long> = _vaultFreshVerifiedAtMs.asStateFlow()
 
     private val _adminSecurityConfig = MutableStateFlow<AdminSecurityConfig?>(null)
     val adminSecurityConfig: StateFlow<AdminSecurityConfig?> = _adminSecurityConfig.asStateFlow()
@@ -141,6 +146,23 @@ class ClokartViewModel(
                     repository.observeAllOrdersForAdmin()
                         .map<List<Order>, UiState<List<Order>>> { UiState.Success(it) }
                         .catch { error -> emit(unwrapStreamError(error, "Failed to load store orders")) }
+                } else {
+                    flowOf(UiState.Loading)
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
+    val adminLogsState: StateFlow<UiState<List<AdminActivityLog>>> =
+        _ceoVaultUnlocked
+            .flatMapLatest { unlocked ->
+                if (isFounderAccount && unlocked) {
+                    repository.observeAdminLogs()
+                        .map<List<AdminActivityLog>, UiState<List<AdminActivityLog>>> { UiState.Success(it) }
+                        .catch { error -> emit(unwrapStreamError(error, "Failed to load audit logs")) }
                 } else {
                     flowOf(UiState.Loading)
                 }
@@ -244,8 +266,9 @@ class ClokartViewModel(
             _statusBanner.value = "Only Founder Tribhuvan Goyal can configure CEO security."
             return
         }
-        if (password.length < 6) {
-            _statusBanner.value = "Password must be at least 6 characters."
+        val validationError = AdminSecurityHelper.validateStrongPassword(password)
+        if (validationError != null) {
+            _statusBanner.value = validationError
             return
         }
         if (password != confirmPassword) {
@@ -258,7 +281,13 @@ class ClokartViewModel(
                 .onSuccess { cfg ->
                     _adminSecurityConfig.value = cfg
                     _ceoVaultUnlocked.value = true
-                    _statusBanner.value = "CEO Security Vault configured and unlocked."
+                    _vaultFreshVerifiedAtMs.value = System.currentTimeMillis()
+                    repository.recordAdminLog(
+                        actionType = "VAULT_PASSWORD_UPDATE",
+                        targetId = "security",
+                        summary = "CEO Master Security Password updated with PBKDF2-SHA256"
+                    )
+                    _statusBanner.value = "CEO Security Vault protected (PBKDF2) & unlocked."
                 }
                 .onFailure { err ->
                     _statusBanner.value = err.message ?: "Failed to save CEO password."
@@ -267,7 +296,7 @@ class ClokartViewModel(
         }
     }
 
-    fun unlockCeoVault(enteredEmail: String, enteredPassword: String) {
+    fun unlockCeoVault(enteredEmail: String, enteredPassword: String, totpCode: String = "") {
         if (!isFounderAccount) {
             _statusBanner.value = "Access denied: signed-in Google account is not the Trivokart Founder."
             return
@@ -277,16 +306,207 @@ class ClokartViewModel(
             _statusBanner.value = "Please set your CEO Security Password first."
             return
         }
-        if (repository.verifyAdminPasscode(enteredEmail, enteredPassword, cfg)) {
+        val nowMs = System.currentTimeMillis()
+        if (cfg.lockedUntilEpochMs > nowMs) {
+            val minsLeft = ((cfg.lockedUntilEpochMs - nowMs) / 60_000L).coerceAtLeast(1L)
+            _statusBanner.value = "Vault temporarily locked due to failed attempts. Try again in $minsLeft min or use 1-Tap Google Re-Auth."
+            return
+        }
+
+        viewModelScope.launch {
+            _isBusy.value = true
+            val passwordOk = repository.verifyAdminPasscode(enteredEmail, enteredPassword, cfg)
+            if (!passwordOk) {
+                val updated = repository.recordVaultFailedAttempt(cfg)
+                _adminSecurityConfig.value = updated
+                repository.recordAdminLog(
+                    actionType = "VAULT_UNLOCK_FAILED",
+                    targetId = "security",
+                    summary = "Failed CEO Vault password attempt (${updated.failedAttempts}/${AdminSecurityHelper.MAX_FAILED_ATTEMPTS})"
+                )
+                val remaining = (AdminSecurityHelper.MAX_FAILED_ATTEMPTS - updated.failedAttempts).coerceAtLeast(0L)
+                _statusBanner.value = if (remaining == 0L) {
+                    "Too many wrong attempts. Vault locked for 15 minutes."
+                } else {
+                    "Incorrect email or password ($remaining attempts left before 15m lock)."
+                }
+                _isBusy.value = false
+                return@launch
+            }
+
+            if (cfg.twoFactorEnabled && !AdminSecurityHelper.verifyTotpCode(cfg.totpSecretBase32, totpCode)) {
+                val updated = repository.recordVaultFailedAttempt(cfg)
+                _adminSecurityConfig.value = updated
+                repository.recordAdminLog(
+                    actionType = "VAULT_2FA_FAILED",
+                    targetId = "security",
+                    summary = "Failed 6-digit 2FA verification (${updated.failedAttempts}/${AdminSecurityHelper.MAX_FAILED_ATTEMPTS})"
+                )
+                _statusBanner.value = "Invalid 6-digit 2FA Authenticator code."
+                _isBusy.value = false
+                return@launch
+            }
+
+            val upgradedCfg = repository.resetVaultLockoutAndUpgradeIfNeeded(cfg, enteredPassword)
+            _adminSecurityConfig.value = upgradedCfg
             _ceoVaultUnlocked.value = true
+            _vaultFreshVerifiedAtMs.value = System.currentTimeMillis()
+            repository.recordAdminLog(
+                actionType = "VAULT_UNLOCK",
+                targetId = "security",
+                summary = "CEO unlocked console via Master Password${if (cfg.twoFactorEnabled) " + 2FA" else ""}"
+            )
             _statusBanner.value = "Welcome, CEO $currentUserName!"
+            _isBusy.value = false
+        }
+    }
+
+    fun unlockCeoVaultFast(methodLabel: String, totpCode: String = "") {
+        if (!isFounderAccount) {
+            _statusBanner.value = "Access denied: signed-in Google account is not the Trivokart Founder."
+            return
+        }
+        val cfg = _adminSecurityConfig.value
+        if (cfg == null) {
+            _statusBanner.value = "Create your CEO Master Password once first."
+            return
+        }
+        // 1-Tap Google Re-Auth bypasses password lockout for the verified Founder; Biometric respects lockout if 2FA also fails
+        if (methodLabel != "Google Re-Auth" && cfg.lockedUntilEpochMs > System.currentTimeMillis()) {
+            val minsLeft = ((cfg.lockedUntilEpochMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
+            _statusBanner.value = "Locked for $minsLeft min. Tap '1-Tap Google Re-Auth' below to prove ownership."
+            return
+        }
+        if (cfg.twoFactorEnabled && methodLabel != "Google Re-Auth" &&
+            !AdminSecurityHelper.verifyTotpCode(cfg.totpSecretBase32, totpCode)
+        ) {
+            _statusBanner.value = "Enter your 6-digit 2FA code above, then tap Fingerprint Unlock."
+            return
+        }
+
+        viewModelScope.launch {
+            _isBusy.value = true
+            val resetCfg = repository.resetVaultLockoutAndUpgradeIfNeeded(cfg)
+            _adminSecurityConfig.value = resetCfg
+            _ceoVaultUnlocked.value = true
+            _vaultFreshVerifiedAtMs.value = System.currentTimeMillis()
+            repository.recordAdminLog(
+                actionType = "VAULT_FAST_UNLOCK",
+                targetId = "security",
+                summary = "Founder unlocked console via $methodLabel"
+            )
+            _statusBanner.value = "Fast unlocked via $methodLabel!"
+            _isBusy.value = false
+        }
+    }
+
+    fun markVaultFreshVerified(methodLabel: String) {
+        _vaultFreshVerifiedAtMs.value = System.currentTimeMillis()
+        viewModelScope.launch {
+            repository.recordAdminLog(
+                actionType = "VAULT_FRESH_VERIFY",
+                targetId = "security",
+                summary = "Vault fresh verification completed ($methodLabel)"
+            )
+        }
+        _statusBanner.value = "Vault freshly verified via $methodLabel (valid 5 min)"
+    }
+
+    fun verifyVaultWithTotpCode(code: String) {
+        val cfg = _adminSecurityConfig.value ?: return
+        if (!cfg.twoFactorEnabled || cfg.totpSecretBase32.isBlank()) {
+            _statusBanner.value = "2FA is not enabled yet. Use Fingerprint or Google Re-Auth."
+            return
+        }
+        if (AdminSecurityHelper.verifyTotpCode(cfg.totpSecretBase32, code)) {
+            markVaultFreshVerified("2FA Authenticator")
         } else {
-            _statusBanner.value = "Incorrect CEO security email or password."
+            _statusBanner.value = "Invalid 6-digit 2FA code."
+        }
+    }
+
+    fun enableTwoFactor(secretBase32: String, verificationCode: String) {
+        if (!isFounderAccount) return
+        if (!AdminSecurityHelper.verifyTotpCode(secretBase32, verificationCode)) {
+            _statusBanner.value = "Enter a valid 6-digit code from your Authenticator app to confirm 2FA."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateTwoFactorSettings(enabled = true, totpSecretBase32 = secretBase32)
+                .onSuccess {
+                    _adminSecurityConfig.value = _adminSecurityConfig.value?.copy(
+                        twoFactorEnabled = true,
+                        totpSecretBase32 = secretBase32
+                    )
+                    _vaultFreshVerifiedAtMs.value = System.currentTimeMillis()
+                    repository.recordAdminLog(
+                        actionType = "ENABLE_2FA",
+                        targetId = "security",
+                        summary = "Founder enabled RFC 6238 TOTP 2FA protection"
+                    )
+                    _statusBanner.value = "2FA Authenticator enabled for CEO Console & Vault!"
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.message ?: "Failed to enable 2FA"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun disableTwoFactor(verificationCode: String, forceViaFreshVerification: Boolean = false) {
+        if (!isFounderAccount) return
+        val cfg = _adminSecurityConfig.value ?: return
+        if (!forceViaFreshVerification &&
+            !AdminSecurityHelper.verifyTotpCode(cfg.totpSecretBase32, verificationCode)
+        ) {
+            _statusBanner.value = "Enter your current 6-digit 2FA code (or use fresh Biometric/Google) to turn off 2FA."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateTwoFactorSettings(enabled = false, totpSecretBase32 = "")
+                .onSuccess {
+                    _adminSecurityConfig.value = cfg.copy(twoFactorEnabled = false, totpSecretBase32 = "")
+                    repository.recordAdminLog(
+                        actionType = "DISABLE_2FA",
+                        targetId = "security",
+                        summary = "Founder turned off TOTP 2FA"
+                    )
+                    _statusBanner.value = "2FA disabled."
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.message ?: "Failed to update 2FA"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun toggleBiometricQuick(enabled: Boolean) {
+        if (!isFounderAccount) return
+        val cfg = _adminSecurityConfig.value ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateBiometricQuickEnabled(enabled)
+                .onSuccess {
+                    _adminSecurityConfig.value = cfg.copy(biometricQuickEnabled = enabled)
+                    repository.recordAdminLog(
+                        actionType = "TOGGLE_BIOMETRIC",
+                        targetId = "security",
+                        summary = "Founder ${if (enabled) "enabled" else "disabled"} 1-Tap Biometric unlock"
+                    )
+                    _statusBanner.value = if (enabled) "Fingerprint Easy Unlock enabled." else "Fingerprint Easy Unlock turned off."
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.message ?: "Could not update biometric setting"
+                }
+            _isBusy.value = false
         }
     }
 
     fun lockCeoVault() {
         _ceoVaultUnlocked.value = false
+        _vaultFreshVerifiedAtMs.value = 0L
     }
 
     fun addToCart(
@@ -373,6 +593,10 @@ class ClokartViewModel(
             _statusBanner.value = "Please enter your name, phone number, address, city, and pincode."
             return
         }
+        if (cartItems.size > 6) {
+            _statusBanner.value = "Max 6 distinct items allowed per checkout for server-side price verification."
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
             // Persist latest address first
@@ -386,21 +610,17 @@ class ClokartViewModel(
             val subtotal = cartItems.sumOf { it.priceInr * it.quantity }
             val pricing = ClokartPromotions.calculatePricing(subtotal, _appliedCouponCode.value)
             val isOnline = paymentMethod == PaymentMethod.ONLINE
-            val cleanUtr = upiTxnRef.trim().take(80)
-            val paymentStatus = when {
-                !isOnline -> "PENDING_COD"
-                upiPaidDirectly -> "PAID"
-                else -> "UPI_VERIFY_PENDING"
-            }
-            val paymentRef = if (isOnline) {
-                if (cleanUtr.isNotBlank()) {
-                    "UTR-$cleanUtr"
-                } else {
-                    "TRV-${onlineChannel.uppercase().take(4)}-${UUID.randomUUID().toString().take(6).uppercase()}"
-                }
+            val cleanUtr = upiTxnRef.trim()
+                .replace(Regex("[^a-zA-Z0-9\\-_]"), "")
+                .take(80)
+            // Online UPI always enters UPI_VERIFY_PENDING until CEO confirms receipt (never client-trusted PAID)
+            val paymentStatus = if (isOnline) "UPI_VERIFY_PENDING" else "PENDING_COD"
+            val effectiveUpiRef = if (isOnline) {
+                if (cleanUtr.length >= 6) cleanUtr else "TRV${System.currentTimeMillis()}"
             } else {
-                "COD-PAY-ON-DELIVERY"
+                ""
             }
+            val paymentRef = if (isOnline) "UTR-${effectiveUpiRef.take(76)}" else "COD-PAY-ON-DELIVERY"
 
             val order = Order(
                 userId = currentUserId,
@@ -410,19 +630,19 @@ class ClokartViewModel(
                 paymentMethod = paymentMethod.name,
                 paymentStatus = paymentStatus,
                 paymentRef = paymentRef,
-                upiTxnRef = cleanUtr,
+                upiTxnRef = effectiveUpiRef,
                 subtotalInr = pricing.subtotalInr,
                 deliveryFeeInr = pricing.deliveryFeeInr,
                 discountInr = pricing.discountInr,
                 couponCode = pricing.appliedCouponCode,
                 totalInr = pricing.totalInr,
                 status = OrderStatus.PLACED.name,
-                trackingNote = if (paymentStatus == "UPI_VERIFY_PENDING") {
-                    "Order placed! UPI payment reference submitted for CEO verification."
+                trackingNote = if (isOnline) {
+                    "Order placed! UPI ref ($effectiveUpiRef) submitted for verification."
                 } else {
                     "Order placed! Waiting for Trivokart warehouse packing."
                 },
-                items = cartItems.take(30).map {
+                items = cartItems.take(6).map {
                     OrderLineItem(
                         productId = it.productId,
                         productName = it.productName,
@@ -476,9 +696,15 @@ class ClokartViewModel(
     fun adminSaveProduct(product: Product, onSaved: () -> Unit = {}) {
         viewModelScope.launch {
             _isBusy.value = true
+            val isNew = product.id.isBlank()
             repository.saveProduct(product)
                 .onSuccess {
-                    _statusBanner.value = if (product.id.isBlank()) {
+                    repository.recordAdminLog(
+                        actionType = if (isNew) "PRODUCT_CREATE" else "PRODUCT_UPDATE",
+                        targetId = product.id,
+                        summary = "${if (isNew) "Added" else "Updated"} ${product.name} (₹${product.priceInr.toInt()}, Stock: ${product.stockCount})"
+                    )
+                    _statusBanner.value = if (isNew) {
                         "Product added to Trivokart inventory!"
                     } else {
                         "Product updated!"
@@ -496,7 +722,14 @@ class ClokartViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             repository.deleteProduct(product.id)
-                .onSuccess { _statusBanner.value = "Removed ${product.name} from inventory." }
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "PRODUCT_DELETE",
+                        targetId = product.id,
+                        summary = "Removed ${product.name} from catalog"
+                    )
+                    _statusBanner.value = "Removed ${product.name} from inventory."
+                }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Failed to delete product" }
             _isBusy.value = false
         }
@@ -507,6 +740,11 @@ class ClokartViewModel(
             _isBusy.value = true
             repository.seedStarterCatalog()
                 .onSuccess { count ->
+                    repository.recordAdminLog(
+                        actionType = "CATALOG_SEED",
+                        targetId = "products",
+                        summary = "Loaded $count starter products across 10 categories"
+                    )
                     _statusBanner.value = "Loaded $count starter products across all 10 categories!"
                 }
                 .onFailure { err ->
@@ -525,7 +763,14 @@ class ClokartViewModel(
                 null
             }
             repository.updateOrderStatus(order.id, newStatus, note, updatedPayment)
-                .onSuccess { _statusBanner.value = "Order updated to ${newStatus.label}" }
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "ORDER_STATUS_UPDATE",
+                        targetId = order.id,
+                        summary = "Order #${order.id.takeLast(6).uppercase()} -> ${newStatus.label}"
+                    )
+                    _statusBanner.value = "Order updated to ${newStatus.label}"
+                }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Failed to update order status" }
             _isBusy.value = false
         }
@@ -540,7 +785,14 @@ class ClokartViewModel(
                 trackingNote = "UPI payment verified by CEO • ${order.trackingNote}".take(250),
                 paymentStatus = "PAID"
             )
-                .onSuccess { _statusBanner.value = "UPI payment confirmed as PAID!" }
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "UPI_PAYMENT_VERIFIED",
+                        targetId = order.id,
+                        summary = "CEO verified UPI ₹${order.totalInr.toInt()} (Ref: ${order.upiTxnRef})"
+                    )
+                    _statusBanner.value = "UPI payment confirmed as PAID!"
+                }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Failed to verify UPI payment" }
             _isBusy.value = false
         }
@@ -556,7 +808,14 @@ class ClokartViewModel(
                         newStatus = OrderStatus.RETURN_APPROVED,
                         trackingNote = "Return/Replacement approved by CEO. Pickup scheduled."
                     )
-                        .onSuccess { _statusBanner.value = "Approved & pickup scheduled" }
+                        .onSuccess {
+                            repository.recordAdminLog(
+                                actionType = "RETURN_APPROVED",
+                                targetId = order.id,
+                                summary = "Approved ${order.returnType} for #${order.id.takeLast(6).uppercase()}"
+                            )
+                            _statusBanner.value = "Approved & pickup scheduled"
+                        }
                         .onFailure { err -> _statusBanner.value = err.message ?: "Update failed" }
                 }
                 "COMPLETE_RESTOCK" -> {
@@ -566,7 +825,14 @@ class ClokartViewModel(
                         "Return picked up, stock restored & refund settled"
                     }
                     repository.completeReturnAndRestock(order, note)
-                        .onSuccess { _statusBanner.value = "Return/Replacement settled & stock restored!" }
+                        .onSuccess {
+                            repository.recordAdminLog(
+                                actionType = "RETURN_COMPLETED_RESTOCK",
+                                targetId = order.id,
+                                summary = "Completed ${order.returnType} & restored stock for #${order.id.takeLast(6).uppercase()}"
+                            )
+                            _statusBanner.value = "Return/Replacement settled & stock restored!"
+                        }
                         .onFailure { err -> _statusBanner.value = err.message ?: "Restock failed" }
                 }
                 "REJECT" -> {
@@ -575,7 +841,14 @@ class ClokartViewModel(
                         newStatus = OrderStatus.RETURN_REJECTED,
                         trackingNote = "Return/Replacement request reviewed and declined by Trivokart support."
                     )
-                        .onSuccess { _statusBanner.value = "Request marked declined" }
+                        .onSuccess {
+                            repository.recordAdminLog(
+                                actionType = "RETURN_DECLINED",
+                                targetId = order.id,
+                                summary = "Declined ${order.returnType} for #${order.id.takeLast(6).uppercase()}"
+                            )
+                            _statusBanner.value = "Request marked declined"
+                        }
                         .onFailure { err -> _statusBanner.value = err.message ?: "Update failed" }
                 }
             }
@@ -587,7 +860,14 @@ class ClokartViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             repository.adminCancelAndRestockOrder(order)
-                .onSuccess { _statusBanner.value = "Cancelled items added back to stock!" }
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "RESTOCK_CANCELLED",
+                        targetId = order.id,
+                        summary = "Restocked cancelled order #${order.id.takeLast(6).uppercase()}"
+                    )
+                    _statusBanner.value = "Cancelled items added back to stock!"
+                }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Could not restock items" }
             _isBusy.value = false
         }
@@ -601,7 +881,14 @@ class ClokartViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             repository.saveMerchantUpiSettings(upiId, payeeName, merchantNote)
-                .onSuccess { _statusBanner.value = "Official Trivokart UPI ID saved live!" }
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "UPI_MERCHANT_UPDATED",
+                        targetId = "upi_merchant",
+                        summary = "Updated official Merchant UPI to ${upiId.trim()}"
+                    )
+                    _statusBanner.value = "Official Trivokart UPI ID saved live!"
+                }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Failed to save UPI ID" }
             _isBusy.value = false
         }

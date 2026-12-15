@@ -138,7 +138,7 @@ fun CheckoutScreen(
         when {
             result.resultCode == Activity.RESULT_OK && parsedStatus == "SUCCESS" -> {
                 upiPaidDirectly = true
-                upiFeedback = "UPI payment successful! Tap 'Confirm & Place Order' below."
+                upiFeedback = "UPI app returned SUCCESS! Tap 'Confirm UPI Order' — CEO will verify credit before dispatch."
             }
             parsedStatus == "SUBMITTED" || parsedStatus == "PENDING" -> {
                 upiPaidDirectly = false
@@ -595,7 +595,7 @@ fun CheckoutScreen(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = if (paymentMethod == PaymentMethod.ONLINE && upiPaidDirectly) {
-                                "UPI payment confirmed! Ready to reserve stock & place order."
+                                "UPI app returned SUCCESS! Ready to reserve stock & submit for CEO verification."
                             } else if (paymentMethod == PaymentMethod.ONLINE) {
                                 "UTR recorded! Ready to place order for CEO UPI verification."
                             } else {

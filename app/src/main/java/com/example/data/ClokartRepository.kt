@@ -2,16 +2,21 @@ package com.example.data
 
 import android.content.Context
 import com.example.R
+import com.example.model.AdminActivityLog
 import com.example.model.AdminSecurityConfig
 import com.example.model.CartItem
 import com.example.model.ClokartCatalog
+import com.example.model.ClokartPromotions
 import com.example.model.FOUNDER_EMAIL
 import com.example.model.Order
+import com.example.model.OrderLineItem
 import com.example.model.OrderReturnType
 import com.example.model.OrderStatus
+import com.example.model.PaymentMethod
 import com.example.model.Product
 import com.example.model.StorePaymentSettings
 import com.example.model.UserProfile
+import com.example.security.AdminSecurityHelper
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -28,8 +33,6 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
-import java.security.MessageDigest
-import java.security.SecureRandom
 
 class ClokartRepository(
     private val db: FirebaseFirestore,
@@ -469,7 +472,9 @@ class ClokartRepository(
         return try {
             val uid = requireUserId()
             check(uid == userId) { "Cross-user order refused" }
-            require(order.items.isNotEmpty() && order.items.size <= 30) { "Order must contain 1–30 items." }
+            require(order.items.isNotEmpty() && order.items.size <= 6) {
+                "Orders support 1 to 6 distinct item lines per checkout for secure price verification."
+            }
             require(order.customerPhone.trim().length in 5..20) { "Valid phone number is required." }
             require(order.shippingAddress.trim().length in 5..400) { "Complete delivery address is required." }
 
@@ -488,28 +493,67 @@ class ClokartRepository(
 
                 // 2. Validate active status & available stock for each item
                 val stockUpdates = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, Long>>()
+                val authoritativePrices = mutableMapOf<String, Double>()
+                val authoritativeNames = mutableMapOf<String, String>()
+
                 qtyByProductId.forEach { (prodId, requestedQty) ->
                     val (prodRef, snap) = productSnapshots.getValue(prodId)
                     if (!snap.exists()) {
                         throw IllegalStateException("A product in your cart is no longer available.")
                     }
                     val isActive = snap.getBoolean("active") ?: false
+                    val prodName = snap.getString("name") ?: "Item"
                     if (!isActive) {
-                        val name = snap.getString("name") ?: "Item"
-                        throw IllegalStateException("$name is currently unavailable.")
+                        throw IllegalStateException("$prodName is currently unavailable.")
+                    }
+                    val livePrice = snap.getDouble("priceInr") ?: 0.0
+                    if (livePrice <= 0.0) {
+                        throw IllegalStateException("Invalid catalog price for $prodName.")
                     }
                     val currentStock = snap.getLong("stockCount") ?: 0L
                     if (currentStock < requestedQty) {
-                        val name = snap.getString("name") ?: "Item"
                         throw IllegalStateException(
-                            if (currentStock <= 0L) "$name is out of stock!"
-                            else "Only $currentStock left for $name (you requested $requestedQty)."
+                            if (currentStock <= 0L) "$prodName is out of stock!"
+                            else "Only $currentStock left for $prodName (you requested $requestedQty)."
                         )
                     }
+                    authoritativePrices[prodId] = livePrice
+                    authoritativeNames[prodId] = prodName
                     stockUpdates.add(prodRef to (currentStock - requestedQty))
                 }
 
-                // 3. Decrement stock atomically
+                // 3. Recompute authoritative line items, subtotal, coupon discount, and total from server catalog docs
+                val authoritativeItems = order.items.map { item ->
+                    val serverPrice = authoritativePrices.getValue(item.productId)
+                    val serverName = authoritativeNames[item.productId] ?: item.productName
+                    OrderLineItem(
+                        productId = item.productId,
+                        productName = serverName.take(120),
+                        priceInr = serverPrice,
+                        quantity = item.quantity.coerceIn(1L, 99L),
+                        selectedSize = item.selectedSize,
+                        selectedColor = item.selectedColor,
+                        selectedDesign = item.selectedDesign
+                    )
+                }
+                val authoritativeSubtotal = authoritativeItems.sumOf { it.priceInr * it.quantity }
+                val pricing = ClokartPromotions.calculatePricing(authoritativeSubtotal, order.couponCode)
+
+                // 4. Enforce server-verified payment gate: online UPI starts in UPI_VERIFY_PENDING until CEO confirms
+                val isOnline = order.paymentMethod == PaymentMethod.ONLINE.name
+                val serverPaymentStatus = if (isOnline) "UPI_VERIFY_PENDING" else "PENDING_COD"
+                val sanitizedUtr = order.upiTxnRef.trim()
+                    .replace(Regex("[^a-zA-Z0-9\\-_]"), "")
+                    .take(80)
+                val finalUpiRef = if (isOnline) {
+                    if (sanitizedUtr.length >= 6) sanitizedUtr
+                    else "TRV${System.currentTimeMillis()}"
+                } else {
+                    ""
+                }
+                val finalPaymentRef = if (isOnline) "UTR-${finalUpiRef.take(76)}" else "COD-PAY-ON-DELIVERY"
+
+                // 5. Decrement stock atomically
                 stockUpdates.forEach { (prodRef, newStock) ->
                     transaction.update(
                         prodRef,
@@ -520,32 +564,36 @@ class ClokartRepository(
                     )
                 }
 
-                // 4. Create the order document
+                // 6. Create the order document
                 val payload = mutableMapOf<String, Any>(
                     "userId" to uid,
                     "customerName" to order.customerName.trim().take(100),
                     "customerPhone" to order.customerPhone.trim().take(20),
                     "shippingAddress" to order.shippingAddress.trim().take(400),
                     "paymentMethod" to order.paymentMethod,
-                    "paymentStatus" to order.paymentStatus,
-                    "paymentRef" to order.paymentRef.take(80),
-                    "subtotalInr" to order.subtotalInr,
-                    "deliveryFeeInr" to order.deliveryFeeInr,
-                    "discountInr" to order.discountInr,
-                    "couponCode" to order.couponCode.take(30),
-                    "totalInr" to order.totalInr,
+                    "paymentStatus" to serverPaymentStatus,
+                    "paymentRef" to finalPaymentRef,
+                    "subtotalInr" to pricing.subtotalInr,
+                    "deliveryFeeInr" to pricing.deliveryFeeInr,
+                    "discountInr" to pricing.discountInr,
+                    "couponCode" to pricing.appliedCouponCode,
+                    "totalInr" to pricing.totalInr,
                     "status" to OrderStatus.PLACED.name,
-                    "trackingNote" to order.trackingNote.ifBlank { "Order confirmed by Trivokart" }.take(250),
-                    "items" to order.items.map { it.toMap() },
+                    "trackingNote" to if (isOnline) {
+                        "Order placed! UPI payment reference ($finalUpiRef) queued for verification."
+                    } else {
+                        "Order placed! Waiting for Trivokart warehouse packing."
+                    }.take(250),
+                    "items" to authoritativeItems.map { it.toMap() },
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                if (order.upiTxnRef.isNotBlank()) {
-                    payload["upiTxnRef"] = order.upiTxnRef.trim().take(80)
+                if (isOnline) {
+                    payload["upiTxnRef"] = finalUpiRef
                 }
                 transaction.set(orderRef, payload)
 
-                // 5. Clear checked-out cart items atomically
+                // 7. Clear checked-out cart items atomically
                 cartItemIds.distinct().forEach { cartId ->
                     val cartDoc = db.collection("users").document(uid).collection("cart").document(cartId)
                     transaction.delete(cartDoc)
@@ -832,19 +880,27 @@ class ClokartRepository(
         return try {
             val uid = requireUserId()
             val cleanEmail = ceoEmail.trim().lowercase().ifBlank { FOUNDER_EMAIL }
-            require(rawPassword.length >= 6) { "Security password must be at least 6 characters." }
-            val saltBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
-            val saltHex = saltBytes.toHexString()
-            val hashHex = sha256Hex("$saltHex:$cleanEmail:$rawPassword")
+            val validationError = AdminSecurityHelper.validateStrongPassword(rawPassword)
+            require(validationError == null) { validationError ?: "Invalid password" }
+
+            val saltHex = AdminSecurityHelper.generateSaltHex()
+            val hashHex = AdminSecurityHelper.hashPasswordPbkdf2(saltHex, cleanEmail, rawPassword)
 
             val docRef = db.collection("admin_config").document("security")
             val existing = docRef.get().await()
+            val existingTwoFactor = existing.getBoolean("twoFactorEnabled") ?: false
+            val existingTotpSecret = existing.getString("totpSecretBase32") ?: ""
+            val existingBiometric = existing.getBoolean("biometricQuickEnabled") ?: true
+
             if (existing.exists()) {
                 docRef.update(
                     mapOf(
                         "ceoEmail" to cleanEmail,
                         "saltHex" to saltHex,
                         "passwordHashHex" to hashHex,
+                        "hashAlgorithm" to AdminSecurityHelper.HASH_ALG_PBKDF2,
+                        "failedAttempts" to 0L,
+                        "lockedUntilEpochMs" to 0L,
                         "updatedBy" to uid,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -855,6 +911,12 @@ class ClokartRepository(
                         "ceoEmail" to cleanEmail,
                         "saltHex" to saltHex,
                         "passwordHashHex" to hashHex,
+                        "hashAlgorithm" to AdminSecurityHelper.HASH_ALG_PBKDF2,
+                        "twoFactorEnabled" to false,
+                        "totpSecretBase32" to "",
+                        "biometricQuickEnabled" to true,
+                        "failedAttempts" to 0L,
+                        "lockedUntilEpochMs" to 0L,
                         "updatedBy" to uid,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -867,6 +929,12 @@ class ClokartRepository(
                     ceoEmail = cleanEmail,
                     saltHex = saltHex,
                     passwordHashHex = hashHex,
+                    hashAlgorithm = AdminSecurityHelper.HASH_ALG_PBKDF2,
+                    twoFactorEnabled = existingTwoFactor,
+                    totpSecretBase32 = existingTotpSecret,
+                    biometricQuickEnabled = existingBiometric,
+                    failedAttempts = 0L,
+                    lockedUntilEpochMs = 0L,
                     updatedBy = uid
                 )
             )
@@ -882,23 +950,165 @@ class ClokartRepository(
         enteredEmail: String,
         enteredPassword: String,
         config: AdminSecurityConfig
-    ): Boolean {
-        val normalizedEmail = enteredEmail.trim().lowercase()
-        if (normalizedEmail != config.ceoEmail.trim().lowercase()) return false
-        val candidateHash = sha256Hex("${config.saltHex}:$normalizedEmail:$enteredPassword")
-        return MessageDigest.isEqual(
-            candidateHash.toByteArray(Charsets.UTF_8),
-            config.passwordHashHex.toByteArray(Charsets.UTF_8)
+    ): Boolean = AdminSecurityHelper.verifyPassword(enteredEmail, enteredPassword, config)
+
+    suspend fun recordVaultFailedAttempt(config: AdminSecurityConfig): AdminSecurityConfig {
+        val nextFailures = config.failedAttempts + 1L
+        val lockUntil = if (nextFailures >= AdminSecurityHelper.MAX_FAILED_ATTEMPTS) {
+            System.currentTimeMillis() + AdminSecurityHelper.LOCKOUT_DURATION_MS
+        } else {
+            config.lockedUntilEpochMs
+        }
+        return try {
+            val uid = requireUserId()
+            db.collection("admin_config").document("security").update(
+                mapOf(
+                    "failedAttempts" to nextFailures,
+                    "lockedUntilEpochMs" to lockUntil,
+                    "updatedBy" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            config.copy(failedAttempts = nextFailures, lockedUntilEpochMs = lockUntil, updatedBy = uid)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            config.copy(failedAttempts = nextFailures, lockedUntilEpochMs = lockUntil)
+        }
+    }
+
+    suspend fun resetVaultLockoutAndUpgradeIfNeeded(
+        config: AdminSecurityConfig,
+        rawPasswordIfVerified: String? = null
+    ): AdminSecurityConfig {
+        val needsUpgrade = rawPasswordIfVerified != null &&
+            config.hashAlgorithm != AdminSecurityHelper.HASH_ALG_PBKDF2
+        val needsReset = config.failedAttempts > 0L || config.lockedUntilEpochMs > 0L
+        if (!needsUpgrade && !needsReset) return config
+
+        return try {
+            val uid = requireUserId()
+            val updates = mutableMapOf<String, Any>(
+                "failedAttempts" to 0L,
+                "lockedUntilEpochMs" to 0L,
+                "updatedBy" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            var updatedCfg = config.copy(failedAttempts = 0L, lockedUntilEpochMs = 0L, updatedBy = uid)
+            if (needsUpgrade && rawPasswordIfVerified != null) {
+                val newSalt = AdminSecurityHelper.generateSaltHex()
+                val newHash = AdminSecurityHelper.hashPasswordPbkdf2(
+                    newSalt,
+                    config.ceoEmail.trim().lowercase(),
+                    rawPasswordIfVerified
+                )
+                updates["saltHex"] = newSalt
+                updates["passwordHashHex"] = newHash
+                updates["hashAlgorithm"] = AdminSecurityHelper.HASH_ALG_PBKDF2
+                updatedCfg = updatedCfg.copy(
+                    saltHex = newSalt,
+                    passwordHashHex = newHash,
+                    hashAlgorithm = AdminSecurityHelper.HASH_ALG_PBKDF2
+                )
+            }
+            db.collection("admin_config").document("security").update(updates).await()
+            updatedCfg
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            config
+        }
+    }
+
+    suspend fun updateTwoFactorSettings(
+        enabled: Boolean,
+        totpSecretBase32: String
+    ): Result<Unit> {
+        val path = "admin_config/security"
+        return try {
+            val uid = requireUserId()
+            db.collection("admin_config").document("security").update(
+                mapOf(
+                    "twoFactorEnabled" to enabled,
+                    "totpSecretBase32" to if (enabled) totpSecretBase32.trim().uppercase().take(128) else "",
+                    "updatedBy" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateBiometricQuickEnabled(enabled: Boolean): Result<Unit> {
+        val path = "admin_config/security"
+        return try {
+            val uid = requireUserId()
+            db.collection("admin_config").document("security").update(
+                mapOf(
+                    "biometricQuickEnabled" to enabled,
+                    "updatedBy" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeAdminLogs(): Flow<List<AdminActivityLog>> = flow {
+        val uid = requireUserId()
+        val path = "admin_logs"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        AdminActivityLog::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                        .take(50)
+                }
+                .catch { error ->
+                    logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                    throw error
+                }
         )
     }
 
-    private fun sha256Hex(input: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-        return digest.toHexString()
+    suspend fun recordAdminLog(
+        actionType: String,
+        targetId: String = "",
+        summary: String
+    ) {
+        try {
+            val user = auth.currentUser ?: return
+            val payload = mutableMapOf<String, Any>(
+                "actorUid" to user.uid,
+                "actorEmail" to (user.email ?: FOUNDER_EMAIL).take(120),
+                "actionType" to actionType.trim().take(60).ifBlank { "ADMIN_EVENT" },
+                "summary" to summary.trim().take(250).ifBlank { "Admin operation" },
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            if (targetId.isNotBlank()) {
+                payload["targetId"] = targetId.trim().take(128)
+            }
+            db.collection("admin_logs").document().set(payload).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Audit log write should never crash primary UX
+        }
     }
-
-    private fun ByteArray.toHexString(): String =
-        joinToString("") { "%02x".format(it) }
 
     private fun logStreamErrorIfAuthenticated(
         error: Throwable,

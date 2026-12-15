@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,23 +28,30 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Inventory
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,6 +65,7 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -63,6 +74,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -85,6 +97,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import com.example.auth.findActivity
+import com.example.auth.reauthenticateFounderWithGoogle
+import com.example.model.AdminActivityLog
 import com.example.model.AdminSecurityConfig
 import com.example.model.ClokartCatalog
 import com.example.model.FOUNDER_EMAIL
@@ -94,10 +110,11 @@ import com.example.model.OrderReturnType
 import com.example.model.OrderStatus
 import com.example.model.Product
 import com.example.model.StorePaymentSettings
+import com.example.security.AdminSecurityHelper
 import com.example.ui.components.ProductVisualArtwork
+import com.example.ui.components.copyTextToClipboard
 import com.example.ui.components.encodeUriToCompressedBase64
 import com.example.ui.components.formatInr
-import com.example.ui.theme.IndigoBright
 import com.example.ui.theme.IndigoPrimary
 import com.example.ui.theme.MintContainer
 import com.example.ui.theme.MintSuccess
@@ -105,7 +122,9 @@ import com.example.ui.viewmodel.UiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -113,16 +132,24 @@ fun CeoAdminScreen(
     isFounderAccount: Boolean,
     currentUserEmail: String,
     vaultUnlocked: Boolean,
+    vaultFreshVerifiedAtMs: Long = 0L,
     adminConfigLoaded: Boolean,
     adminSecurityConfig: AdminSecurityConfig?,
     adminProductsState: UiState<List<Product>>,
     adminOrdersState: UiState<List<Order>>,
+    adminLogsState: UiState<List<AdminActivityLog>> = UiState.Loading,
     merchantUpiSettings: StorePaymentSettings? = null,
     isBusy: Boolean,
     onBack: () -> Unit,
     onLoadConfig: () -> Unit,
     onSetupPassword: (String, String, String) -> Unit,
-    onUnlockVault: (String, String) -> Unit,
+    onUnlockVault: (String, String, String) -> Unit,
+    onFastUnlockVault: (String, String) -> Unit = { _, _ -> },
+    onMarkVaultFreshVerified: (String) -> Unit = {},
+    onVerifyVaultWithTotp: (String) -> Unit = {},
+    onEnableTwoFactor: (String, String) -> Unit = { _, _ -> },
+    onDisableTwoFactor: (String, Boolean) -> Unit = { _, _ -> },
+    onToggleBiometricQuick: (Boolean) -> Unit = {},
     onLockVault: () -> Unit,
     onSaveProduct: (Product, () -> Unit) -> Unit,
     onDeleteProduct: (Product) -> Unit,
@@ -131,7 +158,8 @@ fun CeoAdminScreen(
     onSaveMerchantUpi: (String, String, String) -> Unit = { _, _, _ -> },
     onConfirmUpiPayment: (Order) -> Unit = {},
     onHandleReturn: (Order, String) -> Unit = { _, _ -> },
-    onRestockCancelledOrder: (Order) -> Unit = {}
+    onRestockCancelledOrder: (Order) -> Unit = {},
+    onShowStatus: (String) -> Unit = {}
 ) {
     LaunchedEffect(Unit) {
         onLoadConfig()
@@ -199,7 +227,9 @@ fun CeoAdminScreen(
                         existingConfig = adminSecurityConfig,
                         isBusy = isBusy,
                         onSetupPassword = onSetupPassword,
-                        onUnlock = onUnlockVault
+                        onUnlock = onUnlockVault,
+                        onFastUnlock = onFastUnlockVault,
+                        onShowStatus = onShowStatus
                     )
                 }
                 else -> {
@@ -265,10 +295,19 @@ fun CeoAdminScreen(
                             3 -> CeoSecurityTab(
                                 productsState = adminProductsState,
                                 ordersState = adminOrdersState,
+                                adminLogsState = adminLogsState,
+                                adminSecurityConfig = adminSecurityConfig,
+                                vaultFreshVerifiedAtMs = vaultFreshVerifiedAtMs,
                                 merchantUpiSettings = merchantUpiSettings,
                                 isBusy = isBusy,
                                 onSaveMerchantUpi = onSaveMerchantUpi,
                                 onUpdatePassword = onSetupPassword,
+                                onMarkVaultFreshVerified = onMarkVaultFreshVerified,
+                                onVerifyVaultWithTotp = onVerifyVaultWithTotp,
+                                onEnableTwoFactor = onEnableTwoFactor,
+                                onDisableTwoFactor = onDisableTwoFactor,
+                                onToggleBiometricQuick = onToggleBiometricQuick,
+                                onShowStatus = onShowStatus,
                                 onLockVault = onLockVault
                             )
                         }
@@ -332,12 +371,27 @@ private fun CeoSecurityGateScreen(
     existingConfig: AdminSecurityConfig?,
     isBusy: Boolean,
     onSetupPassword: (String, String, String) -> Unit,
-    onUnlock: (String, String) -> Unit
+    onUnlock: (String, String, String) -> Unit,
+    onFastUnlock: (String, String) -> Unit,
+    onShowStatus: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val biometricSupported = remember(context) { AdminSecurityHelper.canUseBiometricOrDeviceLock(context) }
+
     var ceoEmail by remember { mutableStateOf(existingConfig?.ceoEmail ?: FOUNDER_EMAIL) }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
+    var totpCode by remember { mutableStateOf("") }
+    var reAuthInFlight by remember { mutableStateOf(false) }
+
     val isFirstSetup = existingConfig == null
+    val twoFactorOn = existingConfig?.twoFactorEnabled == true
+    val nowMs = System.currentTimeMillis()
+    val lockedUntil = existingConfig?.lockedUntilEpochMs ?: 0L
+    val isLockedOut = lockedUntil > nowMs
+    val lockMinutesLeft = ((lockedUntil - nowMs) / 60_000L).coerceAtLeast(1L)
 
     Column(
         modifier = Modifier
@@ -375,26 +429,149 @@ private fun CeoSecurityGateScreen(
                     Spacer(Modifier.width(12.dp))
                     Column {
                         Text(
-                            text = if (isFirstSetup) "Create CEO Security Vault" else "CEO Security Login",
+                            text = if (isFirstSetup) "Create CEO Security Vault" else "CEO Security Gate",
                             style = MaterialTheme.typography.titleLarge
                         )
                         Text(
-                            text = "Exclusive control for $FOUNDER_NAME",
+                            text = "Verified Google Auth: $FOUNDER_EMAIL",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MintSuccess,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
 
                 Text(
                     text = if (isFirstSetup) {
-                        "Set your private CEO Security Email & Master Password. Only you know this password to add/remove products, change prices, and manage Trivokart orders."
+                        "Set a strong CEO Master Password (min 8 chars with letters & numbers). Later you can unlock in 1 tap with Fingerprint or Google Re-Auth."
                     } else {
-                        "Enter your private CEO Security Email and Master Password to unlock full Trivokart store controls."
+                        "Easy 1-tap unlock for Founder $FOUNDER_NAME, tough PBKDF2 + 2FA + 5-attempt lockout against everyone else."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                if (isLockedOut) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                            Text(
+                                text = "Too many wrong attempts! Locked for $lockMinutesLeft min. Use '1-Tap Google Re-Auth' below if you are Tribhuvan.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                } else if (!isFirstSetup && (existingConfig?.failedAttempts ?: 0L) > 0L) {
+                    Text(
+                        text = "Warning: ${existingConfig?.failedAttempts}/${AdminSecurityHelper.MAX_FAILED_ATTEMPTS} failed attempts recorded.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                if (!isFirstSetup && twoFactorOn) {
+                    OutlinedTextField(
+                        value = totpCode,
+                        onValueChange = { totpCode = it.filter { ch -> ch.isDigit() }.take(6) },
+                        label = { Text("6-Digit 2FA Authenticator Code") },
+                        placeholder = { Text("123456") },
+                        leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("ceo_totp_input")
+                    )
+                }
+
+                if (!isFirstSetup) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MintContainer.copy(alpha = 0.7f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Founder Fast Unlock (For $FOUNDER_NAME)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MintSuccess
+                            )
+                            if (biometricSupported && existingConfig?.biometricQuickEnabled == true) {
+                                Button(
+                                    onClick = {
+                                        val activity = context.findActivity()
+                                        if (activity == null) {
+                                            onShowStatus("Unable to open fingerprint prompt.")
+                                            return@Button
+                                        }
+                                        AdminSecurityHelper.launchFounderBiometricPrompt(
+                                            activity = activity,
+                                            title = "Trivokart CEO Fast Unlock",
+                                            subtitle = "Verify fingerprint / device PIN for $FOUNDER_EMAIL",
+                                            onSuccess = {
+                                                onFastUnlock("Fingerprint / Device Lock", totpCode)
+                                            },
+                                            onError = { msg -> onShowStatus(msg) }
+                                        )
+                                    },
+                                    enabled = !isBusy && !reAuthInFlight,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = MintSuccess),
+                                    modifier = Modifier.fillMaxWidth().testTag("ceo_biometric_unlock_button")
+                                ) {
+                                    Icon(Icons.Rounded.Fingerprint, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("1-Tap Fingerprint / Screen Lock Unlock")
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    reAuthInFlight = true
+                                    reauthenticateFounderWithGoogle(
+                                        context = context,
+                                        credentialManager = credentialManager,
+                                        expectedEmail = FOUNDER_EMAIL,
+                                        scope = scope,
+                                        onVerified = {
+                                            reAuthInFlight = false
+                                            onFastUnlock("Google Re-Auth", totpCode)
+                                        },
+                                        onError = { msg ->
+                                            reAuthInFlight = false
+                                            onShowStatus(msg)
+                                        }
+                                    )
+                                },
+                                enabled = !isBusy && !reAuthInFlight,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("ceo_google_reauth_unlock_button")
+                            ) {
+                                Icon(Icons.Rounded.AccountCircle, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(if (reAuthInFlight) "Verifying Google..." else "1-Tap Google Re-Auth Unlock")
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                    Text(
+                        text = "Or unlock with Master Password",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
                 OutlinedTextField(
                     value = ceoEmail,
@@ -407,7 +584,7 @@ private fun CeoSecurityGateScreen(
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
-                    label = { Text("CEO Master Security Password") },
+                    label = { Text(if (isFirstSetup) "Strong Password (8+ chars, letters & digits)" else "CEO Master Security Password") },
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     singleLine = true,
@@ -431,17 +608,18 @@ private fun CeoSecurityGateScreen(
                         if (isFirstSetup) {
                             onSetupPassword(ceoEmail, password, confirmPassword)
                         } else {
-                            onUnlock(ceoEmail, password)
+                            onUnlock(ceoEmail, password, totpCode)
                         }
                     },
-                    enabled = !isBusy && ceoEmail.isNotBlank() && password.isNotBlank(),
+                    enabled = !isBusy && ceoEmail.isNotBlank() && password.isNotBlank() &&
+                        (!twoFactorOn || totpCode.length == 6),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
                     modifier = Modifier.fillMaxWidth().height(54.dp).testTag("ceo_unlock_button")
                 ) {
                     Icon(Icons.Rounded.LockOpen, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text(if (isFirstSetup) "Save Password & Unlock Console" else "Unlock CEO Console")
+                    Text(if (isFirstSetup) "Save Password & Unlock Console" else "Unlock with Password")
                 }
             }
         }
@@ -681,14 +859,31 @@ private fun CeoOrdersTab(
                             }
 
                             if (order.paymentStatus == "UPI_VERIFY_PENDING") {
-                                Button(
-                                    onClick = { onConfirmUpiPayment(order) },
-                                    enabled = !isBusy,
+                                Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = MintSuccess),
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Confirm UPI Paid")
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Verify UTR in your UPI / Bank app before confirming credit!",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                        Button(
+                                            onClick = { onConfirmUpiPayment(order) },
+                                            enabled = !isBusy,
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = MintSuccess),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text("Confirm UPI Paid")
+                                        }
+                                    }
                                 }
                             }
 
@@ -1184,14 +1379,154 @@ private fun CeoIncomeTab(
 private fun CeoSecurityTab(
     productsState: UiState<List<Product>>,
     ordersState: UiState<List<Order>>,
+    adminLogsState: UiState<List<AdminActivityLog>>,
+    adminSecurityConfig: AdminSecurityConfig?,
+    vaultFreshVerifiedAtMs: Long,
     merchantUpiSettings: StorePaymentSettings?,
     isBusy: Boolean,
     onSaveMerchantUpi: (String, String, String) -> Unit,
     onUpdatePassword: (String, String, String) -> Unit,
+    onMarkVaultFreshVerified: (String) -> Unit,
+    onVerifyVaultWithTotp: (String) -> Unit,
+    onEnableTwoFactor: (String, String) -> Unit,
+    onDisableTwoFactor: (String, Boolean) -> Unit,
+    onToggleBiometricQuick: (Boolean) -> Unit,
+    onShowStatus: (String) -> Unit,
     onLockVault: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val biometricSupported = remember(context) { AdminSecurityHelper.canUseBiometricOrDeviceLock(context) }
+
+    val isVaultFresh = vaultFreshVerifiedAtMs > 0L &&
+        (System.currentTimeMillis() - vaultFreshVerifiedAtMs) < AdminSecurityHelper.VAULT_FRESH_WINDOW_MS
+
+    val twoFactorOn = adminSecurityConfig?.twoFactorEnabled == true
+    val biometricOn = adminSecurityConfig?.biometricQuickEnabled != false
+
+    var freshTotpInput by remember { mutableStateOf("") }
+    var reAuthBusy by remember { mutableStateOf(false) }
+
+    if (!isVaultFresh) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Card(
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Security,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(32.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text("Vault Extra Verification", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Required before changing UPI ID, Passwords, 2FA or viewing Logs",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (biometricSupported) {
+                        Button(
+                            onClick = {
+                                val activity = context.findActivity()
+                                if (activity == null) {
+                                    onShowStatus("Unable to open fingerprint prompt.")
+                                    return@Button
+                                }
+                                AdminSecurityHelper.launchFounderBiometricPrompt(
+                                    activity = activity,
+                                    title = "Verify CEO Vault Access",
+                                    subtitle = "Confirm identity to manage UPI, 2FA & Audit Logs",
+                                    onSuccess = { onMarkVaultFreshVerified("Fingerprint / Device Lock") },
+                                    onError = { msg -> onShowStatus(msg) }
+                                )
+                            },
+                            enabled = !isBusy && !reAuthBusy,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MintSuccess),
+                            modifier = Modifier.fillMaxWidth().testTag("vault_fresh_biometric_button")
+                        ) {
+                            Icon(Icons.Rounded.Fingerprint, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("1-Tap Verify with Fingerprint / PIN")
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            reAuthBusy = true
+                            reauthenticateFounderWithGoogle(
+                                context = context,
+                                credentialManager = credentialManager,
+                                expectedEmail = FOUNDER_EMAIL,
+                                scope = scope,
+                                onVerified = {
+                                    reAuthBusy = false
+                                    onMarkVaultFreshVerified("Google Re-Auth")
+                                },
+                                onError = { msg ->
+                                    reAuthBusy = false
+                                    onShowStatus(msg)
+                                }
+                            )
+                        },
+                        enabled = !isBusy && !reAuthBusy,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("vault_fresh_google_button")
+                    ) {
+                        Icon(Icons.Rounded.AccountCircle, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (reAuthBusy) "Verifying Google..." else "Fresh Google Re-Auth")
+                    }
+
+                    if (twoFactorOn) {
+                        HorizontalDivider()
+                        OutlinedTextField(
+                            value = freshTotpInput,
+                            onValueChange = { freshTotpInput = it.filter { ch -> ch.isDigit() }.take(6) },
+                            label = { Text("Enter 6-digit 2FA Code") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                onVerifyVaultWithTotp(freshTotpInput)
+                                freshTotpInput = ""
+                            },
+                            enabled = freshTotpInput.length == 6 && !isBusy,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Verify 2FA Code")
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     val products = (productsState as? UiState.Success)?.data ?: emptyList()
     val orders = (ordersState as? UiState.Success)?.data ?: emptyList()
+    val adminLogs = (adminLogsState as? UiState.Success)?.data ?: emptyList()
     val totalRevenue = orders
         .filter { it.status != OrderStatus.CANCELLED.name && it.status != OrderStatus.RETURN_COMPLETED.name && it.paymentStatus != "REFUNDED" }
         .sumOf { it.totalInr }
@@ -1209,6 +1544,15 @@ private fun CeoSecurityTab(
     var newPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
 
+    var pendingSecret by remember(adminSecurityConfig?.totpSecretBase32) {
+        mutableStateOf(
+            adminSecurityConfig?.totpSecretBase32?.ifBlank { AdminSecurityHelper.generateTotpSecretBase32() }
+                ?: AdminSecurityHelper.generateTotpSecretBase32()
+        )
+    }
+    var totpVerifyCode by remember { mutableStateOf("") }
+    val dateFormatter = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1216,12 +1560,33 @@ private fun CeoSecurityTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MintContainer,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = MintSuccess)
+                Text(
+                    text = "Vault Freshly Verified • Active for 5 min",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MintSuccess,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatCard("Products", products.size.toString(), Modifier.weight(1f))
             StatCard("Orders", orders.size.toString(), Modifier.weight(1f))
             StatCard("Sales", formatInr(totalRevenue), Modifier.weight(1f))
         }
 
+        // 1. Official Merchant UPI Config
         Card(
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -1249,7 +1614,7 @@ private fun CeoSecurityTab(
                     }
                 }
                 Text(
-                    text = "Set your official Merchant UPI ID (GPay/PhonePe/Paytm/BHIM) so customers pay directly into your account on checkout.",
+                    text = "Set your official Merchant UPI ID (GPay/PhonePe/Paytm/BHIM). Customers pay here, and orders stay UPI_VERIFY_PENDING until you verify.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1286,6 +1651,7 @@ private fun CeoSecurityTab(
             }
         }
 
+        // 2. Two-Factor Authentication (RFC 6238 TOTP) & Founder Fingerprint Easy Unlock
         Card(
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -1294,7 +1660,160 @@ private fun CeoSecurityTab(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Update CEO Security Credentials", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("2FA Authenticator & Easy Unlock", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Surface(
+                        color = if (twoFactorOn) MintContainer else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = if (twoFactorOn) "2FA ON" else "2FA OFF",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (twoFactorOn) MintSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("1-Tap Fingerprint Easy Unlock", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "Fast unlock only for verified Founder device",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = biometricOn,
+                        onCheckedChange = { onToggleBiometricQuick(it) },
+                        enabled = !isBusy
+                    )
+                }
+
+                HorizontalDivider()
+
+                if (!twoFactorOn) {
+                    Text(
+                        text = "Add Google Authenticator / Authy 2FA (6-digit TOTP). Copy secret or open your authenticator app, then enter the 6-digit code to activate.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("2FA Secret Key (Base32)", style = MaterialTheme.typography.labelSmall)
+                                Text(
+                                    text = pendingSecret,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    copyTextToClipboard(context, "Trivokart 2FA Secret", pendingSecret)
+                                    onShowStatus("2FA Secret copied! Paste in Google Authenticator or Authy.")
+                                }
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy 2FA Secret")
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val totpUri = Uri.parse(AdminSecurityHelper.buildTotpUri(pendingSecret, FOUNDER_EMAIL))
+                            try {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, totpUri))
+                            } catch (_: ActivityNotFoundException) {
+                                copyTextToClipboard(context, "Trivokart 2FA Secret", pendingSecret)
+                                onShowStatus("No Authenticator app opened; secret copied so you can paste it manually.")
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Open Authenticator App")
+                    }
+
+                    OutlinedTextField(
+                        value = totpVerifyCode,
+                        onValueChange = { totpVerifyCode = it.filter { ch -> ch.isDigit() }.take(6) },
+                        label = { Text("Enter 6-Digit Code from Authenticator") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("vault_enable_2fa_code_input")
+                    )
+
+                    Button(
+                        onClick = {
+                            onEnableTwoFactor(pendingSecret, totpVerifyCode)
+                            totpVerifyCode = ""
+                        },
+                        enabled = !isBusy && totpVerifyCode.length == 6,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("vault_enable_2fa_button")
+                    ) {
+                        Text("Confirm & Enable 2FA")
+                    }
+                } else {
+                    Text(
+                        text = "RFC 6238 TOTP 2FA is actively protecting your CEO Console & Vault.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MintSuccess
+                    )
+                    OutlinedTextField(
+                        value = totpVerifyCode,
+                        onValueChange = { totpVerifyCode = it.filter { ch -> ch.isDigit() }.take(6) },
+                        label = { Text("Current 6-Digit Code (to disable 2FA)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            onDisableTwoFactor(totpVerifyCode, true)
+                            totpVerifyCode = ""
+                        },
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Turn Off 2FA (Vault Fresh Verified)")
+                    }
+                }
+            }
+        }
+
+        // 3. Update CEO Master Password (PBKDF2-HMAC-SHA256)
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Update Master Password (PBKDF2)", style = MaterialTheme.typography.titleMedium)
                 OutlinedTextField(
                     value = newEmail,
                     onValueChange = { newEmail = it },
@@ -1305,7 +1824,7 @@ private fun CeoSecurityTab(
                 OutlinedTextField(
                     value = newPassword,
                     onValueChange = { newPassword = it },
-                    label = { Text("New Master Password (min 6 chars)") },
+                    label = { Text("Strong Password (min 8 chars, letters & numbers)") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -1324,11 +1843,115 @@ private fun CeoSecurityTab(
                         newPassword = ""
                         confirmPassword = ""
                     },
-                    enabled = !isBusy && newPassword.length >= 6 && newPassword == confirmPassword,
+                    enabled = !isBusy && newPassword.length >= 8 && newPassword == confirmPassword,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Update CEO Password")
+                    Text("Update Master Password")
+                }
+            }
+        }
+
+        // 4. APK & GitHub Exposed Secrets Security Audit Card
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MintContainer.copy(alpha = 0.55f))
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text("APK & GitHub Secrets Audit", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                val checks = listOf(
+                    "allowBackup=\"false\" blocks ADB/cloud data extraction",
+                    "Zero hardcoded API keys — App Check & Firebase AI Logic active",
+                    ".gitignore blocks *.jks, *.p12, *.pem, .env & keystore leaks",
+                    "Server Rules enforce catalog prices, coupons & UPI_VERIFY_PENDING",
+                    "PBKDF2-SHA256 hashing + 5-attempt 15m brute-force lockout"
+                )
+                checks.forEach { item ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = MintSuccess,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(text = item, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        // 5. Immutable Admin Activity Logs
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.History, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text("Immutable Admin Activity Logs", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+                Text(
+                    text = "Append-only audit trail (nobody can edit or delete these logs in Firestore).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                when (adminLogsState) {
+                    is UiState.Loading -> CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                    is UiState.Error -> Text(adminLogsState.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    is UiState.Success -> {
+                        if (adminLogs.isEmpty()) {
+                            Text(
+                                text = "No admin activity recorded yet.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            adminLogs.take(20).forEach { log ->
+                                val timeStr = log.createdAt?.toDate()?.let { dateFormatter.format(it) } ?: "Just now"
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = log.actionType,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (log.actionType.contains("FAILED")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                            )
+                                            Text(
+                                                text = timeStr,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Text(
+                                            text = log.summary,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

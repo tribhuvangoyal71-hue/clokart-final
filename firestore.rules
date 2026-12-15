@@ -80,6 +80,55 @@ service cloud.firestore {
              data.imageKey is string && data.imageKey.size() <= 120;
     }
 
+    // Server-side line item check against authoritative /products/{productId} document
+    function validOrderLineItem(item) {
+      return item is map &&
+             item.productId is string &&
+             item.productId.size() >= 1 &&
+             item.productId.size() <= 128 &&
+             item.quantity is int &&
+             item.quantity >= 1 &&
+             item.quantity <= 99 &&
+             item.priceInr is number &&
+             get(/databases/$(database)/documents/products/$(item.productId)).data.active == true &&
+             item.priceInr == get(/databases/$(database)/documents/products/$(item.productId)).data.priceInr;
+    }
+
+    function isValidServerOrderLine(items, idx) {
+      return items.size() <= idx || validOrderLineItem(items[idx]);
+    }
+
+    function lineAmount(items, idx) {
+      return idx < items.size() ? (items[idx].priceInr * items[idx].quantity) : 0.0;
+    }
+
+    function computeServerSubtotal(items) {
+      return lineAmount(items, 0) + lineAmount(items, 1) + lineAmount(items, 2) +
+             lineAmount(items, 3) + lineAmount(items, 4) + lineAmount(items, 5);
+    }
+
+    function isValidServerCouponAndTotals(data) {
+      let serverSub = computeServerSubtotal(data.items);
+      let code = ('couponCode' in data) ? data.couponCode : '';
+      let discount = ('discountInr' in data) ? data.discountInr : 0.0;
+      let expectedDelivery = (serverSub >= 999.0 || (code == 'FREESHIP' && serverSub >= 299.0)) ? 0.0 : 49.0;
+      let validCoupon = (
+        (code == '' && discount == 0.0) ||
+        (code in ['TRIVO10', 'CLOKART10'] && serverSub >= 499.0 && discount >= 0.0 && discount <= 300.0 && discount <= (serverSub * 0.10 + 1.0)) ||
+        (code == 'WELCOME100' && serverSub >= 799.0 && discount >= 0.0 && discount <= 100.0) ||
+        (code == 'FREESHIP' && serverSub >= 299.0 && discount == 0.0) ||
+        (code.matches('^(TRV|CLK)[A-Z0-9]{5,20}$') && serverSub >= 499.0 && discount >= 0.0 && discount <= 100.0)
+      );
+      let rawExpectedTotal = serverSub + expectedDelivery - discount;
+      let expectedTotal = rawExpectedTotal < 1.0 ? 1.0 : rawExpectedTotal;
+      return data.subtotalInr >= serverSub - 0.01 &&
+             data.subtotalInr <= serverSub + 0.01 &&
+             validCoupon &&
+             data.deliveryFeeInr == expectedDelivery &&
+             data.totalInr >= expectedTotal - 0.01 &&
+             data.totalInr <= expectedTotal + 0.01;
+    }
+
     function isValidOrder(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100 &&
@@ -103,14 +152,28 @@ service cloud.firestore {
              (!('returnType' in data) || data.returnType in ['', 'RETURN', 'REPLACEMENT']) &&
              (!('returnReason' in data) || (data.returnReason is string && data.returnReason.size() <= 300)) &&
              data.trackingNote is string && data.trackingNote.size() <= 250 &&
-             data.items is list && data.items.size() >= 1 && data.items.size() <= 30 && data.items[0] is map;
+             data.items is list && data.items.size() >= 1 && data.items.size() <= 6 && data.items[0] is map;
     }
 
     function isValidAdminConfig(data) {
       return data.ceoEmail is string && data.ceoEmail.size() >= 3 && data.ceoEmail.size() <= 120 &&
              data.saltHex is string && data.saltHex.size() >= 16 && data.saltHex.size() <= 128 &&
              data.passwordHashHex is string && data.passwordHashHex.size() == 64 &&
+             (!('hashAlgorithm' in data) || data.hashAlgorithm in ['SHA256', 'PBKDF2_SHA256']) &&
+             (!('twoFactorEnabled' in data) || data.twoFactorEnabled is bool) &&
+             (!('totpSecretBase32' in data) || (data.totpSecretBase32 is string && data.totpSecretBase32.size() <= 128)) &&
+             (!('biometricQuickEnabled' in data) || data.biometricQuickEnabled is bool) &&
+             (!('failedAttempts' in data) || (data.failedAttempts is int && data.failedAttempts >= 0 && data.failedAttempts <= 100)) &&
+             (!('lockedUntilEpochMs' in data) || (data.lockedUntilEpochMs is int && data.lockedUntilEpochMs >= 0)) &&
              data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidAdminLog(data) {
+      return data.actorUid is string && data.actorUid == request.auth.uid &&
+             data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 120 &&
+             data.actionType is string && data.actionType.size() >= 2 && data.actionType.size() <= 60 &&
+             (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 128)) &&
+             data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 250;
     }
 
     function isValidPaymentSettings(data) {
@@ -269,8 +332,7 @@ service cloud.firestore {
       }
     }
 
-    // Orders: Customers create PLACED orders, cancel before packing, and request return/replacement on DELIVERED orders;
-    // CEO/Admin manages fulfilment, UPI verification, and return/replacement resolution
+    // Orders: Server-enforced product pricing, totals, coupons, and UPI_VERIFY_PENDING gate
     match /orders/{orderId} {
       allow get: if isSignedIn() && isValidId(orderId) && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isBootstrappedAdmin());
@@ -280,6 +342,23 @@ service cloud.firestore {
                        isValidOrder(incoming()) &&
                        incoming().userId == request.auth.uid &&
                        incoming().status == 'PLACED' &&
+                       (
+                         (incoming().paymentMethod == 'COD' && incoming().paymentStatus == 'PENDING_COD') ||
+                         (
+                           incoming().paymentMethod == 'ONLINE' &&
+                           incoming().paymentStatus == 'UPI_VERIFY_PENDING' &&
+                           'upiTxnRef' in incoming() &&
+                           incoming().upiTxnRef is string &&
+                           incoming().upiTxnRef.matches('^[a-zA-Z0-9\\-_]{6,80}$')
+                         )
+                       ) &&
+                       isValidServerOrderLine(incoming().items, 0) &&
+                       isValidServerOrderLine(incoming().items, 1) &&
+                       isValidServerOrderLine(incoming().items, 2) &&
+                       isValidServerOrderLine(incoming().items, 3) &&
+                       isValidServerOrderLine(incoming().items, 4) &&
+                       isValidServerOrderLine(incoming().items, 5) &&
+                       isValidServerCouponAndTotals(incoming()) &&
                        incoming().keys().hasAll([
                          'userId', 'customerName', 'customerPhone', 'shippingAddress',
                          'paymentMethod', 'paymentStatus', 'paymentRef',
@@ -331,7 +410,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // CEO Security Vault config (strictly Admin-only)
+    // CEO Security Vault config with 2FA & persistent brute-force lockout (strictly Admin-only)
     match /admin_config/{configId} {
       allow get: if isSignedIn() && configId == 'security' && isAdmin();
       allow list: if false;
@@ -340,7 +419,12 @@ service cloud.firestore {
                        configId == 'security' &&
                        isValidAdminConfig(incoming()) &&
                        incoming().keys().hasAll(['ceoEmail', 'saltHex', 'passwordHashHex', 'updatedBy', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['ceoEmail', 'saltHex', 'passwordHashHex', 'updatedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'ceoEmail', 'saltHex', 'passwordHashHex', 'hashAlgorithm',
+                         'twoFactorEnabled', 'totpSecretBase32', 'biometricQuickEnabled',
+                         'failedAttempts', 'lockedUntilEpochMs',
+                         'updatedBy', 'createdAt', 'updatedAt'
+                       ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        isAdmin();
@@ -350,10 +434,31 @@ service cloud.firestore {
                        isValidAdminConfig(incoming()) &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['ceoEmail', 'saltHex', 'passwordHashHex', 'updatedBy', 'updatedAt']) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'ceoEmail', 'saltHex', 'passwordHashHex', 'hashAlgorithm',
+                         'twoFactorEnabled', 'totpSecretBase32', 'biometricQuickEnabled',
+                         'failedAttempts', 'lockedUntilEpochMs',
+                         'updatedBy', 'updatedAt'
+                       ]) &&
                        isAdmin();
 
       allow delete: if false;
+    }
+
+    // Immutable append-only CEO Security & Operations Activity Logs
+    match /admin_logs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && isAdmin();
+      allow list: if isBootstrappedAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(logId) &&
+                       isAdmin() &&
+                       isValidAdminLog(incoming()) &&
+                       incoming().keys().hasAll(['actorUid', 'actorEmail', 'actionType', 'summary', 'createdAt']) &&
+                       incoming().keys().hasOnly(['actorUid', 'actorEmail', 'actionType', 'targetId', 'summary', 'createdAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+
+      allow update, delete: if false;
     }
 
     // Storewide Merchant UPI Settings (readable by signed-in shoppers at checkout; writable ONLY by CEO/Admin)

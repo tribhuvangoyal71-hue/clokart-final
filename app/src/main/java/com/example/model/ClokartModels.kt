@@ -362,9 +362,27 @@ data class AdminSecurityConfig(
     val ceoEmail: String = FOUNDER_EMAIL,
     val saltHex: String = "",
     val passwordHashHex: String = "",
+    val hashAlgorithm: String = "PBKDF2_SHA256",
+    val twoFactorEnabled: Boolean = false,
+    val totpSecretBase32: String = "",
+    val biometricQuickEnabled: Boolean = true,
+    val failedAttempts: Long = 0L,
+    val lockedUntilEpochMs: Long = 0L,
     val updatedBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AdminActivityLog(
+    @DocumentId val id: String = "",
+    val actorUid: String = "",
+    val actorEmail: String = "",
+    val actionType: String = "",
+    val targetId: String = "",
+    val summary: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
 )
 
 object ClokartCatalog {

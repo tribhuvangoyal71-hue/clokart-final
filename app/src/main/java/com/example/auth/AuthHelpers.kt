@@ -182,6 +182,60 @@ fun signOut(
     }
 }
 
+fun reauthenticateFounderWithGoogle(
+    context: Context,
+    credentialManager: CredentialManager,
+    expectedEmail: String,
+    scope: CoroutineScope,
+    onVerified: () -> Unit,
+    onError: (String) -> Unit
+) {
+    val user = Firebase.auth.currentUser
+    if (user == null || !user.isEmailVerified || !user.email.orEmpty().equals(expectedEmail, ignoreCase = true)) {
+        onError("Signed-in Google account is not verified Founder $expectedEmail.")
+        return
+    }
+    val activity = context.findActivity() ?: run {
+        onError("Unable to launch Google re-verification without an Activity context.")
+        return
+    }
+    val clientId = try {
+        context.getString(R.string.default_web_client_id)
+    } catch (_: Exception) {
+        onError("Google Sign-In configuration missing.")
+        return
+    }
+    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+    val request = GetCredentialRequest.Builder()
+        .addCredentialOption(signInOption)
+        .build()
+
+    scope.launch {
+        try {
+            val cred = credentialManager.getCredential(activity, request).credential
+            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                if (!googleCred.id.equals(expectedEmail, ignoreCase = true)) {
+                    onError("Please select Founder Google account ($expectedEmail).")
+                    return@launch
+                }
+                user.reauthenticate(GoogleAuthProvider.getCredential(googleCred.idToken, null)).await()
+                onVerified()
+            } else {
+                onError("Unexpected credential type received.")
+            }
+        } catch (e: GetCredentialCancellationException) {
+            Log.w("Auth", "Founder Google re-auth cancelled: ${e.message}")
+            onError("Google re-verification was cancelled.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("Auth", "Founder Google re-auth failed", e)
+            onError(e.localizedMessage ?: "Google re-verification failed")
+        }
+    }
+}
+
 @Composable
 fun GoogleSignInButton(
     onAuthSuccess: () -> Unit,
