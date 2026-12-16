@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.LocalShipping
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
@@ -82,6 +84,7 @@ import com.example.model.FOUNDER_NAME
 import com.example.model.Order
 import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
+import com.example.model.RiderOtpDispatchInfo
 import com.example.model.StaffEmployee
 import com.example.model.StaffRole
 import com.example.ui.components.RiderFaceAvatar
@@ -104,6 +107,7 @@ fun EmployeeDeskScreen(
     riderRequestsState: UiState<List<DeliveryPartnerRequest>>,
     activationOtps: Map<String, String>,
     codSettlementsState: UiState<List<CodSettlement>>,
+    lastGeneratedRiderOtp: RiderOtpDispatchInfo? = null,
     isBusy: Boolean,
     onBack: () -> Unit,
     onApproveRiderRequest: (DeliveryPartnerRequest) -> Unit,
@@ -111,8 +115,9 @@ fun EmployeeDeskScreen(
     onIssueDirectRiderInvite: (String, String, String, String, String) -> Unit,
     onToggleRiderActive: (DeliveryPartner) -> Unit,
     onUpdateRiderCodLimit: (DeliveryPartner, Double) -> Unit,
-    onAssignOwnRider: (Order, DeliveryPartner, String) -> Unit,
+    onAssignOwnRider: (Order, DeliveryPartner, String, String) -> Unit,
     onVerifyCodSettlement: (CodSettlement, Boolean, String) -> Unit,
+    onDismissGeneratedRiderOtp: () -> Unit = {},
     onShowStatus: (String) -> Unit
 ) {
     val canAccess = isFounder || (staffProfile != null && staffProfile.active)
@@ -493,10 +498,18 @@ fun EmployeeDeskScreen(
             unsettledCodByRider = unsettledCodByRider,
             isBusy = isBusy,
             onDismiss = { assignTargetOrder = null },
-            onAssign = { rider, eta ->
-                onAssignOwnRider(orderForRider, rider, eta)
+            onAssign = { rider, eta, pickupHub ->
+                onAssignOwnRider(orderForRider, rider, eta, pickupHub)
                 assignTargetOrder = null
             }
+        )
+    }
+
+    if (lastGeneratedRiderOtp != null) {
+        GeneratedRiderOtpSmsDialog(
+            info = lastGeneratedRiderOtp,
+            onDismiss = onDismissGeneratedRiderOtp,
+            onShowStatus = onShowStatus
         )
     }
 }
@@ -591,6 +604,31 @@ fun StaffRiderOtpRequestCard(
                     )
                     if (generatedOtp.isNotBlank()) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Button(
+                                onClick = {
+                                    val smsBody = "Trivokart Delivery Login OTP: $generatedOtp for ${req.email}. Open Trivokart Delivery app, go to Rider Login, enter this 6-digit OTP to create your rider account."
+                                    val smsIntent = Intent(
+                                        Intent.ACTION_SENDTO,
+                                        Uri.parse("smsto:${Uri.encode(req.phone)}")
+                                    ).apply {
+                                        putExtra("sms_body", smsBody)
+                                    }
+                                    try {
+                                        context.startActivity(smsIntent)
+                                    } catch (_: ActivityNotFoundException) {
+                                        copyTextToClipboard(context, "Trivokart Rider OTP", smsBody)
+                                        onShowStatus("SMS app unavailable; OTP message copied!")
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                modifier = Modifier.testTag("staff_sms_rider_otp_${req.email}")
+                            ) {
+                                Icon(Icons.Rounded.Sms, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("SMS", style = MaterialTheme.typography.labelSmall)
+                            }
                             OutlinedButton(
                                 onClick = {
                                     copyTextToClipboard(context, "Trivokart Rider OTP", generatedOtp)
@@ -623,7 +661,7 @@ fun StaffRiderOtpRequestCard(
                             ) {
                                 Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Share OTP", style = MaterialTheme.typography.labelSmall)
+                                Text("Share", style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -1284,12 +1322,15 @@ private fun EmployeeAssignRiderDialog(
     unsettledCodByRider: Map<String, Double>,
     isBusy: Boolean,
     onDismiss: () -> Unit,
-    onAssign: (DeliveryPartner, String) -> Unit
+    onAssign: (DeliveryPartner, String, String) -> Unit
 ) {
     var selectedEmail by remember(order.id) {
         mutableStateOf(order.assignedRiderEmail.ifBlank { riders.firstOrNull()?.email.orEmpty() })
     }
     var eta by remember(order.id) { mutableStateOf(order.estimatedDelivery.ifBlank { "Today / Tomorrow" }) }
+    var pickupHub by remember(order.id) {
+        mutableStateOf(order.pickupLocation.ifBlank { "Trivokart Central Fulfillment Hub" })
+    }
     val selectedRider = riders.firstOrNull { it.email.equals(selectedEmail, ignoreCase = true) }
 
     AlertDialog(
@@ -1334,6 +1375,14 @@ private fun EmployeeAssignRiderDialog(
                     }
                 }
                 OutlinedTextField(
+                    value = pickupHub,
+                    onValueChange = { pickupHub = it.take(280) },
+                    label = { Text("Pickup Hub / Warehouse Address") },
+                    placeholder = { Text("e.g. Trivokart Warehouse, MG Road") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth().testTag("employee_pickup_hub_input")
+                )
+                OutlinedTextField(
                     value = eta,
                     onValueChange = { eta = it.take(80) },
                     label = { Text("Delivery ETA") },
@@ -1344,12 +1393,99 @@ private fun EmployeeAssignRiderDialog(
         },
         confirmButton = {
             Button(
-                onClick = { if (selectedRider != null) onAssign(selectedRider, eta) },
+                onClick = { if (selectedRider != null) onAssign(selectedRider, eta, pickupHub.trim()) },
                 enabled = !isBusy && selectedRider != null
             ) { Text("Assign Rider") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun GeneratedRiderOtpSmsDialog(
+    info: RiderOtpDispatchInfo,
+    onDismiss: () -> Unit,
+    onShowStatus: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val smsBody = "Trivokart Delivery Login OTP: ${info.otp6} for ${info.riderEmail}. Open Trivokart Delivery app, go to Rider Login, and enter this 6-digit OTP to create your rider account."
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rider Login OTP Generated") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Send this 6-digit OTP to ${info.riderName}'s phone (${info.riderPhone}) so they can enter it in their Rider Login OTP box.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MintContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "6-DIGIT RIDER OTP",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MintSuccess
+                        )
+                        Text(
+                            text = info.otp6,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MintSuccess
+                        )
+                        Text(
+                            text = info.riderEmail,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MintSuccess.copy(alpha = 0.9f)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val smsIntent = Intent(
+                        Intent.ACTION_SENDTO,
+                        Uri.parse("smsto:${Uri.encode(info.riderPhone)}")
+                    ).apply {
+                        putExtra("sms_body", smsBody)
+                    }
+                    try {
+                        context.startActivity(smsIntent)
+                    } catch (_: ActivityNotFoundException) {
+                        copyTextToClipboard(context, "Trivokart Rider OTP", smsBody)
+                        onShowStatus("No SMS app found; OTP message copied!")
+                    }
+                    onDismiss()
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = MintSuccess),
+                modifier = Modifier.testTag("dialog_send_rider_otp_sms")
+            ) {
+                Icon(Icons.Rounded.Sms, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Send OTP SMS")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(
+                    onClick = {
+                        copyTextToClipboard(context, "Trivokart Rider OTP", info.otp6)
+                        onShowStatus("Copied OTP ${info.otp6}")
+                    }
+                ) { Text("Copy") }
+                TextButton(onClick = onDismiss) { Text("Done") }
+            }
         }
     )
 }

@@ -146,8 +146,10 @@
         "assignedRiderName": { "type": "string", "description": "Display name of assigned Trivokart Delivery partner" },
         "assignedRiderPhone": { "type": "string", "description": "Phone number of assigned Trivokart Delivery partner" },
         "assignedRiderFaceBase64": { "type": "string", "description": "Compressed JPEG base64 face photo of assigned rider shown to customer" },
-        "deliveryOtpHash": { "type": "string", "description": "SHA-256 hash of orderId:4-digit OTP generated on assignment" },
+        "deliveryOtpHash": { "type": "string", "description": "SHA-256 hash of orderId:4-digit OTP generated on assignment or doorstep" },
         "deliveryOtpEnteredHash": { "type": "string", "description": "SHA-256 hash submitted by rider from customer doorstep OTP" },
+        "pickupLocation": { "type": "string", "description": "Warehouse or hub address where rider picks up the parcel" },
+        "otpSentByRider": { "type": "boolean", "description": "True once rider generates and sends the 4-digit doorstep OTP to customer SMS" },
         "codSettledToCompany": { "type": "boolean", "description": "True once CEO or authorized employee verifies rider deposited COD cash to company" },
         "codSettledAt": { "type": "string", "format": "date-time", "description": "Server timestamp when COD deposit was verified" },
         "codSettlementRef": { "type": "string", "description": "Verified UPI UTR or office cash receipt reference" },
@@ -186,6 +188,7 @@
         "twoFactorEnabled": { "type": "boolean", "description": "Whether TOTP 2FA is active" },
         "totpSecretBase32": { "type": "string", "description": "Base32 TOTP 2FA secret key" },
         "biometricQuickEnabled": { "type": "boolean", "description": "Founder quick biometric unlock preference" },
+        "lockerKeyHex": { "type": "string", "description": "256-bit AES vault locker key accessible only by CEO" },
         "failedAttempts": { "type": "integer", "description": "Consecutive failed unlock attempts" },
         "lockedUntilEpochMs": { "type": "integer", "description": "Epoch ms until lockout expires" },
         "updatedBy": { "type": "string", "description": "Admin UID" },
@@ -349,6 +352,25 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["riderEmail", "riderName", "amountInr", "paymentMode", "referenceCode", "orderIds", "status", "createdAt", "updatedAt"]
+    },
+    "CeoSecretEntry": {
+      "title": "CeoSecretEntry",
+      "description": "AES-256-GCM encrypted company access credential, password, PIN, or secret stored strictly for Founder/CEO recovery inside CEO Security Vault",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Service or security label e.g. CEO Vault Master Password, HDFC Business Banking" },
+        "category": { "type": "string", "enum": ["COMPANY_SYSTEM", "BANK_PAYMENT", "DELIVERY_COURIER", "CLOUD_ADMIN", "GODOWN_OFFICE"] },
+        "usernameOrId": { "type": "string", "description": "Login email, user ID, merchant ID, or handle" },
+        "cipherSecret": { "type": "string", "description": "AES-256-GCM encrypted Base64 password/secret" },
+        "ivHex": { "type": "string", "description": "12-byte GCM initialization vector hex" },
+        "portalUrl": { "type": "string", "description": "Optional login URL or office/portal hint" },
+        "notes": { "type": "string", "description": "Optional recovery notes" },
+        "systemKey": { "type": "string", "description": "Optional system identifier for auto-synced CEO Vault credentials" },
+        "updatedBy": { "type": "string", "description": "CEO Firebase UID" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "cipherSecret", "ivHex", "updatedBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -399,6 +421,10 @@
     "/admin_config/{configId}": {
       "schema": { "$ref": "#/entities/AdminSecurityConfig" },
       "description": "CEO security vault configuration with 2FA & lockout"
+    },
+    "/ceo_secret_vault/{entryId}": {
+      "schema": { "$ref": "#/entities/CeoSecretEntry" },
+      "description": "CEO-only AES-256-GCM encrypted company access & password directory"
     },
     "/admin_logs/{logId}": {
       "schema": { "$ref": "#/entities/AdminActivityLog" },

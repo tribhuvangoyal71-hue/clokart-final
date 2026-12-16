@@ -212,6 +212,7 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
     val adminActivationOtps by viewModel.adminActivationOtps.collectAsStateWithLifecycle()
     val adminStaffEmployeesState by viewModel.adminStaffEmployeesState.collectAsStateWithLifecycle()
     val staffCodSettlementsState by viewModel.staffCodSettlementsState.collectAsStateWithLifecycle()
+    val ceoSecretVaultState by viewModel.ceoSecretVaultState.collectAsStateWithLifecycle()
     val adminLogsState by viewModel.adminLogsState.collectAsStateWithLifecycle()
     val merchantUpiSettings by viewModel.merchantUpiSettings.collectAsStateWithLifecycle()
     val aiMessages by aiViewModel.messages.collectAsStateWithLifecycle()
@@ -228,6 +229,7 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
     val wishlistIds by viewModel.wishlistIds.collectAsStateWithLifecycle()
     val recentlyViewedIds by viewModel.recentlyViewedIds.collectAsStateWithLifecycle()
     val appliedCouponCode by viewModel.appliedCouponCode.collectAsStateWithLifecycle()
+    val lastGeneratedRiderOtp by viewModel.lastGeneratedRiderOtp.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(statusBanner) {
@@ -379,11 +381,15 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                     modifier = Modifier.widthIn(max = 900.dp).fillMaxSize()
                 ) {
                     composable(ClokartRoutes.HOME) {
+                        val activeRiderOrders = ((riderAssignedOrdersState as? UiState.Success)?.data ?: emptyList())
+                            .count { it.status in setOf("PLACED", "PACKING", "SHIPPED") }
                         HomeScreen(
                             productsState = productsState,
                             searchQuery = searchQuery,
                             cartCount = cartCount,
                             isFounder = viewModel.isFounderAccount,
+                            isDeliveryRider = myRiderProfile?.active == true,
+                            riderActiveOrdersCount = activeRiderOrders,
                             isBusy = isBusy,
                             wishlistIds = wishlistIds,
                             recentlyViewedProducts = recentlyViewedProducts,
@@ -412,6 +418,7 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             onApplyCoupon = { code -> viewModel.applyCoupon(code, cartSubtotal) },
                             onStatusMessage = viewModel::showStatusMessage,
                             onOpenCeoPortal = { navController.navigate(ClokartRoutes.CEO_ADMIN) },
+                            onOpenDeliveryApp = { navController.navigate(ClokartRoutes.DELIVERY_APP) },
                             onOpenAiAssistant = { navController.navigate(ClokartRoutes.AI_ASSISTANT) },
                             onSeedCatalog = viewModel::adminSeedStarterCatalog
                         )
@@ -563,8 +570,10 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             adminActivationOtps = adminActivationOtps,
                             staffEmployeesState = adminStaffEmployeesState,
                             codSettlementsState = staffCodSettlementsState,
+                            ceoSecretVaultState = ceoSecretVaultState,
                             adminLogsState = adminLogsState,
                             merchantUpiSettings = merchantUpiSettings,
+                            lastGeneratedRiderOtp = lastGeneratedRiderOtp,
                             isBusy = isBusy,
                             onBack = { navController.popBackStack() },
                             onLoadConfig = viewModel::loadAdminSecurityConfig,
@@ -576,6 +585,8 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             onEnableTwoFactor = viewModel::enableTwoFactor,
                             onDisableTwoFactor = viewModel::disableTwoFactor,
                             onToggleBiometricQuick = viewModel::toggleBiometricQuick,
+                            onSaveCeoSecretEntry = viewModel::adminSaveCeoSecretEntry,
+                            onDeleteCeoSecretEntry = viewModel::adminDeleteCeoSecretEntry,
                             onLockVault = viewModel::lockCeoVault,
                             onSaveProduct = viewModel::adminSaveProduct,
                             onDeleteProduct = viewModel::adminDeleteProduct,
@@ -594,6 +605,7 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             onToggleStaffEmployeeActive = viewModel::adminToggleStaffEmployeeActive,
                             onDeleteStaffEmployee = viewModel::adminDeleteStaffEmployee,
                             onVerifyCodSettlement = viewModel::staffVerifyCodSettlement,
+                            onDismissGeneratedRiderOtp = viewModel::clearLastGeneratedRiderOtp,
                             onOpenDeliveryApp = { navController.navigate(ClokartRoutes.DELIVERY_APP) },
                             onSaveMerchantUpi = viewModel::adminSaveMerchantUpiSettings,
                             onConfirmUpiPayment = viewModel::adminConfirmUpiPayment,
@@ -613,6 +625,7 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             riderRequestsState = adminDeliveryRequestsState,
                             activationOtps = adminActivationOtps,
                             codSettlementsState = staffCodSettlementsState,
+                            lastGeneratedRiderOtp = lastGeneratedRiderOtp,
                             isBusy = isBusy,
                             onBack = { navController.popBackStack() },
                             onApproveRiderRequest = viewModel::adminApproveRiderRequest,
@@ -622,6 +635,7 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             onUpdateRiderCodLimit = viewModel::staffUpdateRiderCodLimit,
                             onAssignOwnRider = viewModel::adminAssignOwnRider,
                             onVerifyCodSettlement = viewModel::staffVerifyCodSettlement,
+                            onDismissGeneratedRiderOtp = viewModel::clearLastGeneratedRiderOtp,
                             onShowStatus = viewModel::showStatusMessage
                         )
                     }
@@ -640,6 +654,7 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             isStandaloneApp = false,
                             onBackToStore = { navController.popBackStack() },
                             onStartDelivery = viewModel::riderStartDelivery,
+                            onGenerateAndSendDeliveryOtp = viewModel::riderGenerateAndSendDeliveryOtp,
                             onCompleteDeliveryWithOtp = viewModel::riderCompleteDelivery,
                             onSubmitOnboardingRequest = viewModel::submitRiderOnboardingRequest,
                             onVerifyOnboardingOtp = { otp, face, phone, emerg, id4 ->

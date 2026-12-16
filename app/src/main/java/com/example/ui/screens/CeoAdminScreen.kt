@@ -110,9 +110,11 @@ import com.example.auth.findActivity
 import com.example.auth.reauthenticateFounderWithGoogle
 import com.example.model.AdminActivityLog
 import com.example.model.AdminSecurityConfig
+import com.example.model.CeoSecretEntry
 import com.example.model.ClokartCatalog
 import com.example.model.ClokartCourierCatalog
 import com.example.model.CodSettlement
+import com.example.model.DecryptedCeoSecret
 import com.example.model.DeliveryPartner
 import com.example.model.DeliveryPartnerRequest
 import com.example.model.FOUNDER_EMAIL
@@ -122,9 +124,11 @@ import com.example.model.OrderReturnType
 import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
 import com.example.model.Product
+import com.example.model.RiderOtpDispatchInfo
 import com.example.model.StaffEmployee
 import com.example.model.StaffRole
 import com.example.model.StorePaymentSettings
+import com.example.model.VaultEntryCategory
 import com.example.security.AdminSecurityHelper
 import com.example.ui.components.ProductVisualArtwork
 import com.example.ui.components.copyTextToClipboard
@@ -157,8 +161,10 @@ fun CeoAdminScreen(
     adminActivationOtps: Map<String, String> = emptyMap(),
     staffEmployeesState: UiState<List<StaffEmployee>> = UiState.Loading,
     codSettlementsState: UiState<List<CodSettlement>> = UiState.Loading,
+    ceoSecretVaultState: UiState<List<DecryptedCeoSecret>> = UiState.Loading,
     adminLogsState: UiState<List<AdminActivityLog>> = UiState.Loading,
     merchantUpiSettings: StorePaymentSettings? = null,
+    lastGeneratedRiderOtp: RiderOtpDispatchInfo? = null,
     isBusy: Boolean,
     onBack: () -> Unit,
     onLoadConfig: () -> Unit,
@@ -170,6 +176,8 @@ fun CeoAdminScreen(
     onEnableTwoFactor: (String, String) -> Unit = { _, _ -> },
     onDisableTwoFactor: (String, Boolean) -> Unit = { _, _ -> },
     onToggleBiometricQuick: (Boolean) -> Unit = {},
+    onSaveCeoSecretEntry: (String, String, VaultEntryCategory, String, String, String, String) -> Unit = { _, _, _, _, _, _, _ -> },
+    onDeleteCeoSecretEntry: (CeoSecretEntry) -> Unit = {},
     onLockVault: () -> Unit,
     onSaveProduct: (Product, () -> Unit) -> Unit,
     onDeleteProduct: (Product) -> Unit,
@@ -183,11 +191,12 @@ fun CeoAdminScreen(
     onToggleDeliveryPartnerActive: (DeliveryPartner) -> Unit = {},
     onUpdateRiderCodLimit: (DeliveryPartner, Double) -> Unit = { _, _ -> },
     onDeleteDeliveryPartner: (DeliveryPartner) -> Unit = {},
-    onAssignOwnRider: (Order, DeliveryPartner, String) -> Unit = { _, _, _ -> },
+    onAssignOwnRider: (Order, DeliveryPartner, String, String) -> Unit = { _, _, _, _ -> },
     onSaveStaffEmployee: (String, String, String, StaffRole) -> Unit = { _, _, _, _ -> },
     onToggleStaffEmployeeActive: (StaffEmployee) -> Unit = {},
     onDeleteStaffEmployee: (StaffEmployee) -> Unit = {},
     onVerifyCodSettlement: (CodSettlement, Boolean, String) -> Unit = { _, _, _ -> },
+    onDismissGeneratedRiderOtp: () -> Unit = {},
     onOpenDeliveryApp: () -> Unit = {},
     onSaveMerchantUpi: (String, String, String) -> Unit = { _, _, _ -> },
     onConfirmUpiPayment: (Order) -> Unit = {},
@@ -321,6 +330,7 @@ fun CeoAdminScreen(
                                 activationOtps = adminActivationOtps,
                                 staffEmployeesState = staffEmployeesState,
                                 codSettlementsState = codSettlementsState,
+                                lastGeneratedRiderOtp = lastGeneratedRiderOtp,
                                 isBusy = isBusy,
                                 onUpdateOrderStatus = onUpdateOrderStatus,
                                 onDispatchOrder = onDispatchOrder,
@@ -336,6 +346,7 @@ fun CeoAdminScreen(
                                 onToggleStaffEmployeeActive = onToggleStaffEmployeeActive,
                                 onDeleteStaffEmployee = onDeleteStaffEmployee,
                                 onVerifyCodSettlement = onVerifyCodSettlement,
+                                onDismissGeneratedRiderOtp = onDismissGeneratedRiderOtp,
                                 onOpenDeliveryApp = onOpenDeliveryApp,
                                 onConfirmUpiPayment = onConfirmUpiPayment,
                                 onHandleReturn = onHandleReturn,
@@ -350,6 +361,10 @@ fun CeoAdminScreen(
                                 productsState = adminProductsState,
                                 ordersState = adminOrdersState,
                                 adminLogsState = adminLogsState,
+                                secretVaultState = ceoSecretVaultState,
+                                staffEmployeesState = staffEmployeesState,
+                                ridersState = adminDeliveryPartnersState,
+                                activationOtps = adminActivationOtps,
                                 adminSecurityConfig = adminSecurityConfig,
                                 vaultFreshVerifiedAtMs = vaultFreshVerifiedAtMs,
                                 merchantUpiSettings = merchantUpiSettings,
@@ -361,6 +376,10 @@ fun CeoAdminScreen(
                                 onEnableTwoFactor = onEnableTwoFactor,
                                 onDisableTwoFactor = onDisableTwoFactor,
                                 onToggleBiometricQuick = onToggleBiometricQuick,
+                                onSaveSecretEntry = onSaveCeoSecretEntry,
+                                onDeleteSecretEntry = onDeleteCeoSecretEntry,
+                                onToggleStaffActive = onToggleStaffEmployeeActive,
+                                onToggleRiderActive = onToggleDeliveryPartnerActive,
                                 onShowStatus = onShowStatus,
                                 onLockVault = onLockVault
                             )
@@ -616,6 +635,11 @@ private fun CeoSecurityGateScreen(
                                 Spacer(Modifier.width(8.dp))
                                 Text(if (reAuthInFlight) "Verifying Google..." else "1-Tap Google Re-Auth Unlock")
                             }
+                            Text(
+                                text = "Forgot Master Password or 2FA? Unlock in 1-Tap above to view & change all saved company passwords inside CEO Vault.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
 
@@ -836,6 +860,7 @@ private fun CeoOrdersTab(
     activationOtps: Map<String, String>,
     staffEmployeesState: UiState<List<StaffEmployee>>,
     codSettlementsState: UiState<List<CodSettlement>>,
+    lastGeneratedRiderOtp: RiderOtpDispatchInfo?,
     isBusy: Boolean,
     onUpdateOrderStatus: (Order, OrderStatus, String) -> Unit,
     onDispatchOrder: (Order, String, String, String, String) -> Unit,
@@ -846,11 +871,12 @@ private fun CeoOrdersTab(
     onToggleDeliveryPartnerActive: (DeliveryPartner) -> Unit,
     onUpdateRiderCodLimit: (DeliveryPartner, Double) -> Unit,
     onDeleteDeliveryPartner: (DeliveryPartner) -> Unit,
-    onAssignOwnRider: (Order, DeliveryPartner, String) -> Unit,
+    onAssignOwnRider: (Order, DeliveryPartner, String, String) -> Unit,
     onSaveStaffEmployee: (String, String, String, StaffRole) -> Unit,
     onToggleStaffEmployeeActive: (StaffEmployee) -> Unit,
     onDeleteStaffEmployee: (StaffEmployee) -> Unit,
     onVerifyCodSettlement: (CodSettlement, Boolean, String) -> Unit,
+    onDismissGeneratedRiderOtp: () -> Unit,
     onOpenDeliveryApp: () -> Unit,
     onConfirmUpiPayment: (Order) -> Unit,
     onHandleReturn: (Order, String) -> Unit,
@@ -1322,14 +1348,22 @@ private fun CeoOrdersTab(
                 dispatchTargetOrder = null
                 showAddRiderDialog = true
             },
-            onAssignOwnRider = { rider, eta ->
-                onAssignOwnRider(targetOrder, rider, eta)
+            onAssignOwnRider = { rider, eta, pickupHub ->
+                onAssignOwnRider(targetOrder, rider, eta, pickupHub)
                 dispatchTargetOrder = null
             },
             onDispatch = { partner, awb, url, eta ->
                 onDispatchOrder(targetOrder, partner, awb, url, eta)
                 dispatchTargetOrder = null
             }
+        )
+    }
+
+    if (lastGeneratedRiderOtp != null) {
+        GeneratedRiderOtpSmsDialog(
+            info = lastGeneratedRiderOtp,
+            onDismiss = onDismissGeneratedRiderOtp,
+            onShowStatus = onShowStatus
         )
     }
 
@@ -1651,7 +1685,7 @@ private fun DispatchOrderDialog(
     onDismiss: () -> Unit,
     onShowStatus: (String) -> Unit,
     onOpenAddRider: () -> Unit,
-    onAssignOwnRider: (DeliveryPartner, String) -> Unit,
+    onAssignOwnRider: (DeliveryPartner, String, String) -> Unit,
     onDispatch: (String, String, String, String) -> Unit
 ) {
     val context = LocalContext.current
@@ -1682,6 +1716,9 @@ private fun DispatchOrderDialog(
     var customUrlEdited by remember(order.id) { mutableStateOf(order.trackingUrl.isNotBlank()) }
     var estimatedDelivery by remember(order.id) {
         mutableStateOf(order.estimatedDelivery.ifBlank { if (useOwnFleet) "Tomorrow" else "2-3 Days" })
+    }
+    var pickupHub by remember(order.id) {
+        mutableStateOf(order.pickupLocation.ifBlank { "Trivokart Central Fulfillment Hub" })
     }
 
     fun refreshAutoTrackingUrl(nextPartner: String, nextAwb: String) {
@@ -1814,12 +1851,20 @@ private fun DispatchOrderDialog(
                             ) {
                                 Icon(Icons.Rounded.Pin, contentDescription = null, tint = MintSuccess, modifier = Modifier.size(18.dp))
                                 Text(
-                                    text = "Auto-generates a private 4-digit Delivery OTP for the customer. Your rider enters this OTP at the doorstep to confirm delivery.",
+                                    text = "Rider sees exact pickup hub, quantity, Google Maps routes, and Generate OTP -> Customer SMS button.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
+                        OutlinedTextField(
+                            value = pickupHub,
+                            onValueChange = { pickupHub = it.take(280) },
+                            label = { Text("Pickup Hub / Warehouse Address") },
+                            placeholder = { Text("e.g. Trivokart Warehouse, Sector 5") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth().testTag("dispatch_pickup_hub_input")
+                        )
                     }
                 } else {
                     OutlinedButton(
@@ -1966,13 +2011,13 @@ private fun DispatchOrderDialog(
                 Button(
                     onClick = {
                         if (selectedRider != null) {
-                            onAssignOwnRider(selectedRider, estimatedDelivery.trim())
+                            onAssignOwnRider(selectedRider, estimatedDelivery.trim(), pickupHub.trim())
                         }
                     },
                     enabled = !isBusy && selectedRider != null,
                     modifier = Modifier.testTag("dispatch_assign_rider_button")
                 ) {
-                    Text("Assign Rider & OTP")
+                    Text("Assign Rider & Route")
                 }
             } else {
                 Button(
@@ -2391,6 +2436,10 @@ private fun CeoSecurityTab(
     productsState: UiState<List<Product>>,
     ordersState: UiState<List<Order>>,
     adminLogsState: UiState<List<AdminActivityLog>>,
+    secretVaultState: UiState<List<DecryptedCeoSecret>>,
+    staffEmployeesState: UiState<List<StaffEmployee>>,
+    ridersState: UiState<List<DeliveryPartner>>,
+    activationOtps: Map<String, String>,
     adminSecurityConfig: AdminSecurityConfig?,
     vaultFreshVerifiedAtMs: Long,
     merchantUpiSettings: StorePaymentSettings?,
@@ -2402,6 +2451,10 @@ private fun CeoSecurityTab(
     onEnableTwoFactor: (String, String) -> Unit,
     onDisableTwoFactor: (String, Boolean) -> Unit,
     onToggleBiometricQuick: (Boolean) -> Unit,
+    onSaveSecretEntry: (String, String, VaultEntryCategory, String, String, String, String) -> Unit,
+    onDeleteSecretEntry: (CeoSecretEntry) -> Unit,
+    onToggleStaffActive: (StaffEmployee) -> Unit,
+    onToggleRiderActive: (DeliveryPartner) -> Unit,
     onShowStatus: (String) -> Unit,
     onLockVault: () -> Unit
 ) {
@@ -2596,6 +2649,23 @@ private fun CeoSecurityTab(
             StatCard("Orders", orders.size.toString(), Modifier.weight(1f))
             StatCard("Sales", formatInr(totalRevenue), Modifier.weight(1f))
         }
+
+        // 0. CEO-Only Encrypted Master Access & Password Directory
+        CeoMasterAccessVaultSection(
+            adminSecurityConfig = adminSecurityConfig,
+            merchantUpiSettings = merchantUpiSettings,
+            secretVaultState = secretVaultState,
+            staffEmployeesState = staffEmployeesState,
+            ridersState = ridersState,
+            activationOtps = activationOtps,
+            isBusy = isBusy,
+            onChangeMasterPassword = onUpdatePassword,
+            onSaveSecretEntry = onSaveSecretEntry,
+            onDeleteSecretEntry = onDeleteSecretEntry,
+            onToggleStaffActive = onToggleStaffActive,
+            onToggleRiderActive = onToggleRiderActive,
+            onShowStatus = onShowStatus
+        )
 
         // 1. Official Merchant UPI Config
         Card(

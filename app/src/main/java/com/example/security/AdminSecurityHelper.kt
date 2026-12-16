@@ -9,13 +9,16 @@ import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
+import android.util.Base64
 import androidx.annotation.RequiresApi
 import com.example.model.AdminSecurityConfig
 import com.example.model.FOUNDER_EMAIL
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
+import javax.crypto.Cipher
 import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.pow
 
@@ -360,6 +363,41 @@ object AdminSecurityHelper {
         return MessageDigest.getInstance("SHA-256")
             .digest(input.toByteArray(Charsets.UTF_8))
             .toHexString()
+    }
+
+    fun generateAesKeyHex(): String = generateSaltHex(32)
+
+    fun encryptVaultSecret(keyHex: String, plainSecret: String): Pair<String, String> {
+        val keyBytes = hexToBytes(keyHex)
+        require(keyBytes.size == 32) { "Invalid vault locker key." }
+        val ivBytes = ByteArray(12)
+        SecureRandom().nextBytes(ivBytes)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, ivBytes))
+        val encrypted = cipher.doFinal(plainSecret.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(encrypted, Base64.NO_WRAP) to ivBytes.toHexString()
+    }
+
+    fun decryptVaultSecret(keyHex: String, cipherBase64: String, ivHex: String): String? {
+        if (keyHex.length != 64 || ivHex.length != 24 || cipherBase64.isBlank()) return null
+        return try {
+            val keyBytes = hexToBytes(keyHex)
+            val ivBytes = hexToBytes(ivHex)
+            val cipherBytes = Base64.decode(cipherBase64, Base64.NO_WRAP)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, ivBytes))
+            String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun hexToBytes(hex: String): ByteArray {
+        val clean = hex.trim()
+        if (clean.length % 2 != 0) return ByteArray(0)
+        return ByteArray(clean.length / 2) { idx ->
+            clean.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
+        }
     }
 
     private fun ByteArray.toHexString(): String =

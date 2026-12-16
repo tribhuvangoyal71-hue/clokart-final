@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DirectionsBike
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LocalFireDepartment
@@ -110,6 +111,8 @@ fun HomeScreen(
     searchQuery: String,
     cartCount: Int,
     isFounder: Boolean,
+    isDeliveryRider: Boolean = false,
+    riderActiveOrdersCount: Int = 0,
     isBusy: Boolean,
     wishlistIds: Set<String> = emptySet(),
     recentlyViewedProducts: List<Product> = emptyList(),
@@ -125,6 +128,7 @@ fun HomeScreen(
     onApplyCoupon: (String) -> Unit = {},
     onStatusMessage: (String) -> Unit = {},
     onOpenCeoPortal: () -> Unit,
+    onOpenDeliveryApp: () -> Unit = {},
     onOpenAiAssistant: () -> Unit = {},
     onSeedCatalog: () -> Unit,
     modifier: Modifier = Modifier
@@ -545,6 +549,81 @@ fun HomeScreen(
                             )
                         ) {
                             Text("Ask AI")
+                        }
+                    }
+                }
+            }
+
+            // Trivokart Delivery Partner Login & Work — always outside CEO Vault
+            item {
+                Card(
+                    onClick = onOpenDeliveryApp,
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isDeliveryRider) MintContainer else MaterialTheme.colorScheme.surface
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("home_delivery_app_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isDeliveryRider) MintSuccess else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DirectionsBike,
+                                        contentDescription = "Trivokart Delivery Partner",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = if (isDeliveryRider) {
+                                        "Rider Work Active ($riderActiveOrdersCount active)"
+                                    } else {
+                                        "Trivokart Delivery • Rider Login"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDeliveryRider) MintSuccess else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (isDeliveryRider) {
+                                        "Pickup hub, customer drop, Google Maps & SMS OTP"
+                                    } else {
+                                        "Company OTP dalkar rider login karein & delivery start karein"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = onOpenDeliveryApp,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isDeliveryRider) MintSuccess else MaterialTheme.colorScheme.primary
+                            ),
+                            modifier = Modifier.testTag("home_delivery_app_button")
+                        ) {
+                            Text(if (isDeliveryRider) "Open Work" else "Rider Login")
                         }
                     }
                 }

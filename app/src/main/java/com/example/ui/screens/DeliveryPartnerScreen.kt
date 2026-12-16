@@ -8,8 +8,14 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -20,6 +26,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +39,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
@@ -40,12 +48,15 @@ import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DirectionsBike
 import androidx.compose.material.icons.rounded.HourglassTop
+import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LocalShipping
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Pin
+import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Warning
@@ -80,12 +91,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.model.CodPaymentMode
@@ -98,6 +113,7 @@ import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
 import com.example.model.StorePaymentSettings
 import com.example.ui.components.RiderFaceAvatar
+import com.example.ui.components.copyTextToClipboard
 import com.example.ui.components.encodeBitmapToCompressedBase64
 import com.example.ui.components.encodeUriToCompressedBase64
 import com.example.ui.components.formatInr
@@ -109,6 +125,7 @@ import com.example.ui.viewmodel.UiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -126,6 +143,7 @@ fun DeliveryPartnerScreen(
     onBackToStore: () -> Unit,
     onSignOut: (() -> Unit)? = null,
     onStartDelivery: (Order) -> Unit,
+    onGenerateAndSendDeliveryOtp: (Order, (String) -> Unit) -> Unit = { _, _ -> },
     onCompleteDeliveryWithOtp: (Order, String) -> Unit,
     onSubmitOnboardingRequest: (String, String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _, _ -> },
     onVerifyOnboardingOtp: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
@@ -133,10 +151,10 @@ fun DeliveryPartnerScreen(
     onToggleOnline: (Boolean) -> Unit = {},
     onShowStatus: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val isActiveRider = riderProfile?.active == true
     val isAuthorized = isActiveRider || isFounder
     var selectedFilter by remember { mutableIntStateOf(0) } // 0 = Active Shift, 1 = Completed
-    var otpTargetOrder by remember { mutableStateOf<Order?>(null) }
     var showCodDepositDialog by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -484,7 +502,26 @@ fun DeliveryPartnerScreen(
                                 isCodFrozen = isCodFrozen,
                                 showAssignedRiderTag = isFounder && !isActiveRider,
                                 onStartDelivery = { onStartDelivery(order) },
-                                onOpenOtpDialog = { otpTargetOrder = order },
+                                onGenerateAndSendOtp = {
+                                    onGenerateAndSendDeliveryOtp(order) { generatedOtp ->
+                                        val smsBody = "Trivokart Delivery OTP: $generatedOtp for Order #${order.id.takeLast(6).uppercase()}. Share this 4-digit OTP with your Trivokart rider at delivery."
+                                        val smsIntent = Intent(
+                                            Intent.ACTION_SENDTO,
+                                            Uri.parse("smsto:${Uri.encode(order.customerPhone)}")
+                                        ).apply {
+                                            putExtra("sms_body", smsBody)
+                                        }
+                                        try {
+                                            context.startActivity(smsIntent)
+                                        } catch (_: ActivityNotFoundException) {
+                                            copyTextToClipboard(context, "Trivokart Delivery OTP", smsBody)
+                                            onShowStatus("SMS app unavailable; OTP SMS text copied for customer.")
+                                        }
+                                    }
+                                },
+                                onCompleteDeliveryWithOtp = { enteredOtp ->
+                                    onCompleteDeliveryWithOtp(order, enteredOtp)
+                                },
                                 onShowStatus = onShowStatus
                             )
                         }
@@ -507,19 +544,6 @@ fun DeliveryPartnerScreen(
                 }
             }
         }
-    }
-
-    val targetOrder = otpTargetOrder
-    if (targetOrder != null) {
-        VerifyDeliveryOtpDialog(
-            order = targetOrder,
-            isBusy = isBusy,
-            onDismiss = { otpTargetOrder = null },
-            onConfirm = { enteredOtp ->
-                onCompleteDeliveryWithOtp(targetOrder, enteredOtp)
-                otpTargetOrder = null
-            }
-        )
     }
 }
 
@@ -821,7 +845,8 @@ private fun RiderDeliveryOrderCard(
     isCodFrozen: Boolean,
     showAssignedRiderTag: Boolean,
     onStartDelivery: () -> Unit,
-    onOpenOtpDialog: () -> Unit,
+    onGenerateAndSendOtp: () -> Unit,
+    onCompleteDeliveryWithOtp: (String) -> Unit,
     onShowStatus: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -829,6 +854,29 @@ private fun RiderDeliveryOrderCard(
     val isCodOrder = order.paymentMethod == PaymentMethod.COD.name
     val isCodPending = isCodOrder && order.paymentStatus != "PAID"
     val blockedPickupForCodCap = isCodFrozen && isCodOrder && (status == OrderStatus.PLACED || status == OrderStatus.PACKING)
+    val pickupHub = order.pickupLocation.ifBlank { "Trivokart Central Fulfillment Hub" }
+    val totalQty = remember(order.items) { order.items.sumOf { it.quantity }.coerceAtLeast(1L) }
+
+    var otpInput by remember(order.id) { mutableStateOf("") }
+    val cleanOtp = otpInput.filter { it.isDigit() }.take(4)
+
+    fun launchGoogleMapRoute(queryOrAddress: String, preferTurnByTurn: Boolean) {
+        val navUri = Uri.parse("google.navigation:q=${Uri.encode(queryOrAddress)}")
+        val webUri = Uri.parse("https://www.google.com/maps/dir/?api=1&destination=${Uri.encode(queryOrAddress)}")
+        try {
+            if (preferTurnByTurn) {
+                context.startActivity(Intent(Intent.ACTION_VIEW, navUri).setPackage("com.google.android.apps.maps"))
+            } else {
+                context.startActivity(Intent(Intent.ACTION_VIEW, webUri))
+            }
+        } catch (_: ActivityNotFoundException) {
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, webUri))
+            } catch (_: ActivityNotFoundException) {
+                onShowStatus("No Google Maps or browser app installed.")
+            }
+        }
+    }
 
     Card(
         shape = RoundedCornerShape(20.dp),
@@ -894,6 +942,66 @@ private fun RiderDeliveryOrderCard(
                 )
             }
 
+            // 1. Pickup Location & Exact Quantity Box
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Rounded.Storefront, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "PICKUP HUB",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primary
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Rounded.Inventory2, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(12.dp))
+                                Text(
+                                    text = "Pickup: $totalQty unit(s) • ${order.items.size} item(s)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = pickupHub,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    order.items.forEach { item ->
+                        Text(
+                            text = "• ${item.quantity}x ${item.productName} (${item.selectedSize}, ${item.selectedColor})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // 2. Customer Delivery Details
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -904,7 +1012,7 @@ private fun RiderDeliveryOrderCard(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = order.customerName,
+                        text = "DELIVER TO: ${order.customerName}",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
@@ -914,13 +1022,14 @@ private fun RiderDeliveryOrderCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Phone: ${order.customerPhone}",
+                        text = "Customer Phone: ${order.customerPhone}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
             }
 
+            // 3. Payment / COD Warning Banner
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = if (isCodPending) AmberContainer else MintContainer,
@@ -953,58 +1062,68 @@ private fun RiderDeliveryOrderCard(
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                order.items.forEach { item ->
-                    Text(
-                        text = "• ${item.quantity}x ${item.productName} (${item.selectedSize}, ${item.selectedColor})",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            HorizontalDivider()
-
+            // 4. Google Maps (Pickup & Customer Navigation) + Call Customer
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
-                    onClick = {
-                        try {
-                            context.startActivity(
-                                Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(order.customerPhone)}"))
-                            )
-                        } catch (_: ActivityNotFoundException) {
-                            onShowStatus("No phone dialer available.")
-                        }
-                    },
+                    onClick = { launchGoogleMapRoute(pickupHub, preferTurnByTurn = status != OrderStatus.SHIPPED) },
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f).testTag("rider_call_${order.id}")
-                ) {
-                    Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Call Customer")
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        val mapsUrl = "https://www.google.com/maps/search/?api=1&query=${Uri.encode(order.shippingAddress)}"
-                        try {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(mapsUrl)))
-                        } catch (_: ActivityNotFoundException) {
-                            onShowStatus("No maps/browser app found.")
-                        }
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f).testTag("rider_maps_${order.id}")
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f).testTag("rider_maps_pickup_${order.id}")
                 ) {
                     Icon(Icons.Rounded.Map, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Navigate")
+                    Spacer(Modifier.width(4.dp))
+                    Text("Map: Pickup", style = MaterialTheme.typography.labelMedium)
+                }
+
+                if (status == OrderStatus.SHIPPED) {
+                    Button(
+                        onClick = { launchGoogleMapRoute(order.shippingAddress, preferTurnByTurn = true) },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).testTag("rider_maps_customer_${order.id}")
+                    ) {
+                        Icon(Icons.Rounded.Navigation, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Map: Customer", style = MaterialTheme.typography.labelMedium)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { launchGoogleMapRoute(order.shippingAddress, preferTurnByTurn = false) },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).testTag("rider_maps_customer_${order.id}")
+                    ) {
+                        Icon(Icons.Rounded.Navigation, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Map: Drop", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
 
+            OutlinedButton(
+                onClick = {
+                    try {
+                        context.startActivity(
+                            Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(order.customerPhone)}"))
+                        )
+                    } catch (_: ActivityNotFoundException) {
+                        onShowStatus("No phone dialer available.")
+                    }
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().testTag("rider_call_${order.id}")
+            ) {
+                Icon(Icons.Rounded.Call, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Call ${order.customerName} (${order.customerPhone})")
+            }
+
+            HorizontalDivider()
+
+            // 5. Pickup Confirm OR Doorstep OTP SMS -> Enter OTP -> Slide-to-Deliver
             if (status == OrderStatus.PLACED || status == OrderStatus.PACKING) {
                 Button(
                     onClick = onStartDelivery,
@@ -1013,31 +1132,51 @@ private fun RiderDeliveryOrderCard(
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (blockedPickupForCodCap) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     ),
-                    modifier = Modifier.fillMaxWidth().testTag("rider_start_delivery_${order.id}")
+                    modifier = Modifier.fillMaxWidth().height(50.dp).testTag("rider_start_delivery_${order.id}")
                 ) {
                     Icon(Icons.Rounded.LocalShipping, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
                         if (blockedPickupForCodCap) "COD Cap Reached — Settle Cash First"
-                        else "Confirm Pickup & Unlock Customer OTP"
+                        else "Confirm Parcel Pickup & Start Google Maps"
                     )
                 }
             } else if (status == OrderStatus.SHIPPED) {
-                Button(
-                    onClick = onOpenOtpDialog,
-                    enabled = !isBusy,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MintSuccess),
-                    modifier = Modifier.fillMaxWidth().testTag("rider_verify_otp_${order.id}")
-                ) {
-                    Icon(Icons.Rounded.Pin, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        if (isCodPending) {
-                            "Enter 4-Digit Customer OTP & Collect ${formatInr(order.totalInr)}"
-                        } else {
-                            "Enter 4-Digit Customer OTP to Complete"
-                        }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = onGenerateAndSendOtp,
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (order.otpSentByRider) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("rider_generate_otp_${order.id}")
+                    ) {
+                        Icon(Icons.Rounded.Sms, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (order.otpSentByRider) "OTP Sent to Customer ✓ (Tap to Resend SMS)"
+                            else "Generate OTP & Send SMS to Customer"
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = otpInput,
+                        onValueChange = { next -> otpInput = next.filter { it.isDigit() }.take(4) },
+                        label = { Text("Enter 4-Digit Customer OTP") },
+                        placeholder = { Text("Ask customer & type 4 digits") },
+                        leadingIcon = { Icon(Icons.Rounded.Pin, contentDescription = null) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        modifier = Modifier.fillMaxWidth().testTag("rider_otp_input_${order.id}")
+                    )
+
+                    SlideToDeliverBar(
+                        enabled = !isBusy && cleanOtp.length == 4,
+                        isCodPending = isCodPending,
+                        codAmountInr = order.totalInr,
+                        onSlideComplete = { onCompleteDeliveryWithOtp(cleanOtp) },
+                        modifier = Modifier.testTag("rider_slide_deliver_${order.id}")
                     )
                 }
             }
@@ -1046,66 +1185,97 @@ private fun RiderDeliveryOrderCard(
 }
 
 @Composable
-private fun VerifyDeliveryOtpDialog(
-    order: Order,
-    isBusy: Boolean,
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
+private fun SlideToDeliverBar(
+    enabled: Boolean,
+    isCodPending: Boolean,
+    codAmountInr: Double,
+    onSlideComplete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    var otpInput by remember { mutableStateOf("") }
-    val cleanDigits = otpInput.filter { it.isDigit() }
-    val isCodPending = order.paymentMethod == PaymentMethod.COD.name && order.paymentStatus != "PAID"
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val thumbSize = 48.dp
+    val trackPadding = 4.dp
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Doorstep Delivery OTP") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Ask ${order.customerName} for the 4-digit Delivery OTP shown inside their Trivokart -> My Orders screen for Order #${order.id.takeLast(6).uppercase()}.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (isCodPending) {
-                    Surface(
-                        color = AmberContainer,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "Collect ${formatInr(order.totalInr)} Cash before confirming delivery.",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = AmberOnContainer,
-                            modifier = Modifier.padding(10.dp)
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = if (enabled) MintSuccess.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(56.dp)
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(trackPadding)
+        ) {
+            val thumbSizePx = with(density) { thumbSize.toPx() }
+            val maxDragPx = (constraints.maxWidth.toFloat() - thumbSizePx).coerceAtLeast(1f)
+            val offsetX = remember(enabled) { Animatable(0f) }
+
+            Text(
+                text = when {
+                    !enabled -> "Enter 4-digit OTP above to unlock Slide"
+                    isCodPending -> "Slide to Collect ${formatInr(codAmountInr)} & Deliver →"
+                    else -> "Slide to Mark Order Delivered →"
+                },
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = if (enabled) MintSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 52.dp)
+            )
+
+            Surface(
+                shape = CircleShape,
+                color = if (enabled) MintSuccess else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                shadowElevation = if (enabled) 4.dp else 0.dp,
+                modifier = Modifier
+                    .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                    .size(thumbSize)
+                    .clip(CircleShape)
+                    .pointerInput(enabled, maxDragPx) {
+                        if (!enabled) return@pointerInput
+                        detectHorizontalDragGestures(
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                val next = (offsetX.value + dragAmount).coerceIn(0f, maxDragPx)
+                                scope.launch { offsetX.snapTo(next) }
+                            },
+                            onDragEnd = {
+                                if (offsetX.value >= maxDragPx * 0.82f) {
+                                    onSlideComplete()
+                                    scope.launch {
+                                        offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium))
+                                    }
+                                } else {
+                                    scope.launch {
+                                        offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                scope.launch {
+                                    offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                                }
+                            }
                         )
                     }
-                }
-                OutlinedTextField(
-                    value = otpInput,
-                    onValueChange = { next -> otpInput = next.filter { it.isDigit() }.take(4) },
-                    label = { Text("4-Digit Delivery OTP") },
-                    placeholder = { Text("e.g. 4829") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                    modifier = Modifier.fillMaxWidth().testTag("rider_otp_input")
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConfirm(cleanDigits) },
-                enabled = !isBusy && cleanDigits.length == 4,
-                colors = ButtonDefaults.buttonColors(containerColor = MintSuccess),
-                modifier = Modifier.testTag("rider_otp_confirm_button")
             ) {
-                Text("Confirm Delivery")
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (enabled) Icons.AutoMirrored.Rounded.ArrowForward else Icons.Rounded.Lock,
+                        contentDescription = "Slide to mark delivered",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
         }
-    )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1143,6 +1313,9 @@ private fun RiderOnboardingPortalView(
     var isProcessingPhoto by remember { mutableStateOf(false) }
     var activationOtp by remember { mutableStateOf("") }
     var editingPending by remember { mutableStateOf(false) }
+    var otpLoginMode by remember(myRequest?.status) {
+        mutableStateOf(myRequest?.status == "APPROVED_OTP_SENT" || myRequest == null)
+    }
 
     val takeSelfieLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicturePreview()
@@ -1219,6 +1392,26 @@ private fun RiderOnboardingPortalView(
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        if (!isPaused) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = otpLoginMode,
+                    onClick = { otpLoginMode = true },
+                    label = { Text("Login with OTP") },
+                    modifier = Modifier.weight(1f).testTag("rider_mode_otp_login")
+                )
+                FilterChip(
+                    selected = !otpLoginMode,
+                    onClick = { otpLoginMode = false },
+                    label = { Text("New Rider Apply") },
+                    modifier = Modifier.weight(1f).testTag("rider_mode_new_apply")
+                )
+            }
+        }
+
         if (isPaused) {
             Card(
                 shape = RoundedCornerShape(24.dp),
@@ -1249,9 +1442,9 @@ private fun RiderOnboardingPortalView(
                     )
                 }
             }
-        } else if (myRequest?.status == "APPROVED_OTP_SENT") {
+        } else if (otpLoginMode) {
+            val otpApprovedReady = myRequest?.status == "APPROVED_OTP_SENT"
             val needFace = facePhotoBase64.length < 50
-            val needPhone = phone.trim().length < 8 || phone.count { it.isDigit() } < 10
             Card(
                 shape = RoundedCornerShape(24.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1264,7 +1457,7 @@ private fun RiderOnboardingPortalView(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = MintContainer,
+                        color = if (otpApprovedReady) MintContainer else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -1272,33 +1465,76 @@ private fun RiderOnboardingPortalView(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = MintSuccess, modifier = Modifier.size(28.dp))
+                            Icon(
+                                imageVector = if (otpApprovedReady) Icons.Rounded.VerifiedUser else Icons.Rounded.Key,
+                                contentDescription = null,
+                                tint = if (otpApprovedReady) MintSuccess else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
                             Column {
                                 Text(
-                                    text = "Company OTP Permission Ready!",
+                                    text = if (otpApprovedReady) "Company OTP Permission Ready!" else "Rider OTP Login (Account Activation)",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = MintSuccess
+                                    color = if (otpApprovedReady) MintSuccess else MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                                 Text(
-                                    text = "Enter your 6-digit OTP issued by CEO or Authorized Employee to activate your Rider shift.",
+                                    text = if (otpApprovedReady) {
+                                        "Enter the 6-digit OTP sent to your phone by CEO or Authorized Employee."
+                                    } else {
+                                        "Company (CEO / Employee) dwara aapke phone par bheja gaya 6-digit OTP yahan likhein aur rider account banayein."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MintSuccess.copy(alpha = 0.9f)
+                                    color = if (otpApprovedReady) MintSuccess.copy(alpha = 0.9f) else MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                                 )
                             }
                         }
                     }
 
-                    Text(
-                        text = "Rider: ${myRequest.name} • $currentUserEmail • ${myRequest.vehicle} (${myRequest.city})",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MintContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = buildString {
+                                append("Verified Gmail: ${currentUserEmail.ifBlank { "Sign in required" }} ✓")
+                                if (otpApprovedReady && myRequest != null) {
+                                    append("\nRider: ${myRequest.name} • ${myRequest.vehicle} (${myRequest.city})")
+                                }
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MintSuccess,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = phone,
+                        onValueChange = { phone = it.take(20) },
+                        label = { Text("10-Digit Mobile Number (Mandatory)") },
+                        placeholder = { Text("+9198XXXXXXXX") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("rider_otp_login_phone")
                     )
 
-                    if (needFace || myRequest.facePhotoBase64.length < 50) {
+                    OutlinedTextField(
+                        value = activationOtp,
+                        onValueChange = { next -> activationOtp = next.filter { it.isDigit() }.take(6) },
+                        label = { Text("6-Digit Company Login OTP") },
+                        placeholder = { Text("Company OTP yahan likhein (6 digits)") },
+                        leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        modifier = Modifier.fillMaxWidth().testTag("rider_onboarding_otp_input")
+                    )
+
+                    if (needFace || myRequest?.facePhotoBase64.orEmpty().length < 50) {
                         RiderFaceCaptureCard(
                             facePhotoBase64 = facePhotoBase64,
-                            riderName = myRequest.name,
+                            riderName = name.ifBlank { currentUserName },
                             isProcessing = isProcessingPhoto,
                             isBusy = isBusy,
                             onTakeSelfie = ::requestLiveSelfie,
@@ -1310,46 +1546,37 @@ private fun RiderOnboardingPortalView(
                         )
                     }
 
-                    if (needPhone) {
-                        OutlinedTextField(
-                            value = phone,
-                            onValueChange = { phone = it.take(20) },
-                            label = { Text("Confirm 10-Digit Mobile Number") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = activationOtp,
-                        onValueChange = { next -> activationOtp = next.filter { it.isDigit() }.take(6) },
-                        label = { Text("6-Digit Company Activation OTP") },
-                        placeholder = { Text("e.g. 482913") },
-                        leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        modifier = Modifier.fillMaxWidth().testTag("rider_onboarding_otp_input")
-                    )
-
                     Button(
                         onClick = {
-                            onVerifyOtp(
-                                cleanOtp,
-                                facePhotoBase64,
-                                phone.trim(),
-                                emergencyPhone.trim(),
-                                idProofLast4.trim()
-                            )
+                            if (otpApprovedReady) {
+                                onVerifyOtp(
+                                    cleanOtp,
+                                    facePhotoBase64,
+                                    phone.trim(),
+                                    emergencyPhone.trim(),
+                                    idProofLast4.trim()
+                                )
+                            } else {
+                                onShowStatus("Company ne abhi OTP generate nahi kiya hai — 'New Rider Apply' par tap karke request bhejein ya CEO/Employee se $currentUserEmail par OTP invite mangwayein.")
+                            }
                         },
-                        enabled = !isBusy && !isProcessingPhoto && cleanOtp.length == 6 && facePhotoBase64.length >= 50 && phoneOk,
+                        enabled = !isBusy && !isProcessingPhoto && cleanOtp.length == 6 && phoneOk && facePhotoBase64.length >= 50,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MintSuccess),
                         modifier = Modifier.fillMaxWidth().height(52.dp).testTag("rider_verify_onboarding_otp_button")
                     ) {
                         Icon(Icons.Rounded.CheckCircle, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Verify OTP & Start Delivering")
+                        Text("Verify OTP & Create Rider Account")
+                    }
+
+                    if (!otpApprovedReady) {
+                        TextButton(
+                            onClick = { otpLoginMode = false },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Don't have Company OTP yet? Apply as New Rider")
+                        }
                     }
                 }
             }

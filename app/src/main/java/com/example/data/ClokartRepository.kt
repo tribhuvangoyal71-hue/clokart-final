@@ -5,6 +5,7 @@ import com.example.R
 import com.example.model.AdminActivityLog
 import com.example.model.AdminSecurityConfig
 import com.example.model.CartItem
+import com.example.model.CeoSecretEntry
 import com.example.model.ClokartCatalog
 import com.example.model.ClokartCourierCatalog
 import com.example.model.ClokartPromotions
@@ -25,6 +26,7 @@ import com.example.model.StaffEmployee
 import com.example.model.StaffRole
 import com.example.model.StorePaymentSettings
 import com.example.model.UserProfile
+import com.example.model.VaultEntryCategory
 import com.example.security.AdminSecurityHelper
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
@@ -1314,7 +1316,8 @@ class ClokartRepository(
         rider: DeliveryPartner,
         estimatedDelivery: String,
         otp: String,
-        otpHash: String
+        otpHash: String,
+        pickupLocation: String = ""
     ): Result<Unit> {
         val path = "orders/${order.id}"
         return try {
@@ -1324,6 +1327,9 @@ class ClokartRepository(
                 "Invalid rider or customer record."
             }
             val cleanEta = estimatedDelivery.trim().ifBlank { "Today / Tomorrow" }.take(80)
+            val cleanPickup = pickupLocation.trim()
+                .ifBlank { "Trivokart Central Fulfillment Hub" }
+                .take(280)
             val nextStatus = if (order.status == OrderStatus.SHIPPED.name) {
                 OrderStatus.SHIPPED
             } else {
@@ -1344,6 +1350,8 @@ class ClokartRepository(
                     "assignedRiderName" to rider.name.trim().take(80),
                     "assignedRiderPhone" to rider.phone.trim().take(20),
                     "assignedRiderFaceBase64" to rider.facePhotoBase64.take(220_000),
+                    "pickupLocation" to cleanPickup,
+                    "otpSentByRider" to false,
                     "deliveryOtpHash" to otpHash,
                     "deliveryOtpEnteredHash" to "",
                     "trackingNote" to "Assigned to Trivokart Partner ${rider.name.trim().take(40)} • ETA: $cleanEta".take(250),
@@ -1432,6 +1440,53 @@ class ClokartRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun riderGenerateAndSendDeliveryOtp(
+        order: Order,
+        otp: String,
+        otpHash: String,
+        riderName: String
+    ): Result<Unit> {
+        val path = "orders/${order.id}"
+        return try {
+            requireUserId()
+            require(order.userId.isNotBlank()) { "Customer ID missing for order OTP." }
+            require(otp.matches(Regex("^[0-9]{4}$"))) { "Delivery OTP must be 4 digits." }
+            val cleanRider = riderName.trim().ifBlank { "Trivokart Partner" }.take(40)
+            val batch = db.batch()
+            val orderRef = db.collection("orders").document(order.id)
+            batch.update(
+                orderRef,
+                mapOf(
+                    "deliveryOtpHash" to otpHash,
+                    "deliveryOtpEnteredHash" to "",
+                    "otpSentByRider" to true,
+                    "trackingNote" to "Rider $cleanRider reached customer! 4-digit OTP sent to customer mobile.".take(250),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            val otpRef = db.collection("users")
+                .document(order.userId)
+                .collection("delivery_otps")
+                .document(order.id)
+            batch.set(
+                otpRef,
+                mapOf(
+                    "orderId" to order.id,
+                    "otp" to otp,
+                    "riderName" to cleanRider,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
     }
@@ -1736,6 +1791,12 @@ class ClokartRepository(
             val existingTwoFactor = existing.getBoolean("twoFactorEnabled") ?: false
             val existingTotpSecret = existing.getString("totpSecretBase32") ?: ""
             val existingBiometric = existing.getBoolean("biometricQuickEnabled") ?: true
+            val existingLockerKey = existing.getString("lockerKeyHex") ?: ""
+            val lockerKeyHex = if (existingLockerKey.length == 64) {
+                existingLockerKey
+            } else {
+                AdminSecurityHelper.generateAesKeyHex()
+            }
 
             if (existing.exists()) {
                 docRef.update(
@@ -1744,6 +1805,7 @@ class ClokartRepository(
                         "saltHex" to saltHex,
                         "passwordHashHex" to hashHex,
                         "hashAlgorithm" to AdminSecurityHelper.HASH_ALG_PBKDF2,
+                        "lockerKeyHex" to lockerKeyHex,
                         "failedAttempts" to 0L,
                         "lockedUntilEpochMs" to 0L,
                         "updatedBy" to uid,
@@ -1760,6 +1822,7 @@ class ClokartRepository(
                         "twoFactorEnabled" to false,
                         "totpSecretBase32" to "",
                         "biometricQuickEnabled" to true,
+                        "lockerKeyHex" to lockerKeyHex,
                         "failedAttempts" to 0L,
                         "lockedUntilEpochMs" to 0L,
                         "updatedBy" to uid,
@@ -1768,6 +1831,22 @@ class ClokartRepository(
                     )
                 ).await()
             }
+
+            // Auto-backup Master Password (AES-256-GCM encrypted) into CEO-only vault for recovery
+            runCatching {
+                saveCeoSecretEntry(
+                    existingId = CeoSecretEntry.DOC_CEO_MASTER_PASSWORD,
+                    lockerKeyHex = lockerKeyHex,
+                    title = "CEO Vault Master Password",
+                    category = VaultEntryCategory.COMPANY_SYSTEM,
+                    usernameOrId = cleanEmail,
+                    plainSecret = rawPassword,
+                    portalUrl = "Trivokart CEO Console & Vault",
+                    notes = "Auto-synced Master Security Password (PBKDF2 protected)",
+                    systemKey = CeoSecretEntry.SYSTEM_KEY_MASTER_PASSWORD
+                )
+            }
+
             Result.success(
                 AdminSecurityConfig(
                     id = "security",
@@ -1778,6 +1857,7 @@ class ClokartRepository(
                     twoFactorEnabled = existingTwoFactor,
                     totpSecretBase32 = existingTotpSecret,
                     biometricQuickEnabled = existingBiometric,
+                    lockerKeyHex = lockerKeyHex,
                     failedAttempts = 0L,
                     lockedUntilEpochMs = 0L,
                     updatedBy = uid
@@ -1787,6 +1867,130 @@ class ClokartRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun ensureVaultLockerKey(currentConfig: AdminSecurityConfig?): Result<String> {
+        val path = "admin_config/security"
+        if (currentConfig != null && currentConfig.lockerKeyHex.length == 64) {
+            return Result.success(currentConfig.lockerKeyHex)
+        }
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("admin_config").document("security")
+            val snap = docRef.get().await()
+            require(snap.exists()) { "Create CEO Vault Master Password first." }
+            val existingKey = snap.getString("lockerKeyHex") ?: ""
+            if (existingKey.length == 64) {
+                return Result.success(existingKey)
+            }
+            val newKey = AdminSecurityHelper.generateAesKeyHex()
+            docRef.update(
+                mapOf(
+                    "lockerKeyHex" to newKey,
+                    "updatedBy" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(newKey)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeCeoSecretEntries(): Flow<List<CeoSecretEntry>> = flow {
+        val uid = requireUserId()
+        val path = "ceo_secret_vault"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CeoSecretEntry::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(
+                        compareByDescending<CeoSecretEntry> {
+                            it.systemKey == CeoSecretEntry.SYSTEM_KEY_MASTER_PASSWORD
+                        }.thenByDescending { it.updatedAt ?: Timestamp(0, 0) }
+                    )
+                }
+                .catch { error ->
+                    logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveCeoSecretEntry(
+        existingId: String = "",
+        lockerKeyHex: String,
+        title: String,
+        category: VaultEntryCategory,
+        usernameOrId: String,
+        plainSecret: String,
+        portalUrl: String,
+        notes: String,
+        systemKey: String = ""
+    ): Result<String> {
+        val cleanId = existingId.trim().ifBlank { db.collection("ceo_secret_vault").document().id }
+        val path = "ceo_secret_vault/$cleanId"
+        return try {
+            val uid = requireUserId()
+            val cleanTitle = title.trim().take(100)
+            require(cleanTitle.length >= 2) { "Title must be at least 2 characters." }
+            val trimmedSecret = plainSecret.trim()
+            require(trimmedSecret.isNotEmpty() && trimmedSecret.length <= 2000) {
+                "Password / Access Secret cannot be empty."
+            }
+            require(lockerKeyHex.length == 64) { "Vault encryption key not ready." }
+
+            val (cipherSecret, ivHex) = AdminSecurityHelper.encryptVaultSecret(lockerKeyHex, trimmedSecret)
+            val docRef = db.collection("ceo_secret_vault").document(cleanId)
+            val existingSnap = docRef.get().await()
+
+            val payload = mutableMapOf<String, Any>(
+                "title" to cleanTitle,
+                "category" to category.name,
+                "usernameOrId" to usernameOrId.trim().take(160),
+                "cipherSecret" to cipherSecret,
+                "ivHex" to ivHex,
+                "portalUrl" to portalUrl.trim().take(240),
+                "notes" to notes.trim().take(300),
+                "systemKey" to systemKey.trim().take(40),
+                "updatedBy" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (existingSnap.exists()) {
+                docRef.update(payload).await()
+            } else {
+                payload["createdAt"] = FieldValue.serverTimestamp()
+                docRef.set(payload).await()
+            }
+            Result.success(cleanId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCeoSecretEntry(entryId: String): Result<Unit> {
+        val cleanId = entryId.trim()
+        val path = "ceo_secret_vault/$cleanId"
+        return try {
+            requireUserId()
+            require(cleanId.isNotBlank()) { "Invalid vault item ID." }
+            db.collection("ceo_secret_vault").document(cleanId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }

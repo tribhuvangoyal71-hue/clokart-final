@@ -7,10 +7,12 @@ import com.example.data.ClokartRepository
 import com.example.model.AdminActivityLog
 import com.example.model.AdminSecurityConfig
 import com.example.model.CartItem
+import com.example.model.CeoSecretEntry
 import com.example.model.ClokartCourierCatalog
 import com.example.model.ClokartPromotions
 import com.example.model.CodPaymentMode
 import com.example.model.CodSettlement
+import com.example.model.DecryptedCeoSecret
 import com.example.model.DeliveryPartner
 import com.example.model.DeliveryPartnerRequest
 import com.example.model.FOUNDER_EMAIL
@@ -20,10 +22,12 @@ import com.example.model.OrderReturnType
 import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
 import com.example.model.Product
+import com.example.model.RiderOtpDispatchInfo
 import com.example.model.StaffEmployee
 import com.example.model.StaffRole
 import com.example.model.StorePaymentSettings
 import com.example.model.UserProfile
+import com.example.model.VaultEntryCategory
 import com.example.security.AdminSecurityHelper
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -95,6 +99,9 @@ class ClokartViewModel(
 
     private val _recentlyViewedIds = MutableStateFlow<List<String>>(emptyList())
     val recentlyViewedIds: StateFlow<List<String>> = _recentlyViewedIds.asStateFlow()
+
+    private val _lastGeneratedRiderOtp = MutableStateFlow<RiderOtpDispatchInfo?>(null)
+    val lastGeneratedRiderOtp: StateFlow<RiderOtpDispatchInfo?> = _lastGeneratedRiderOtp.asStateFlow()
 
     val productsState: StateFlow<UiState<List<Product>>> =
         repository.observeActiveProducts()
@@ -360,6 +367,36 @@ class ClokartViewModel(
                 initialValue = UiState.Loading
             )
 
+    val ceoSecretVaultState: StateFlow<UiState<List<DecryptedCeoSecret>>> =
+        combine(_ceoVaultUnlocked, _adminSecurityConfig) { unlocked, cfg -> unlocked to cfg }
+            .flatMapLatest { (unlocked, cfg) ->
+                if (isFounderAccount && unlocked) {
+                    val keyHex = cfg?.lockerKeyHex.orEmpty()
+                    repository.observeCeoSecretEntries()
+                        .map<List<CeoSecretEntry>, UiState<List<DecryptedCeoSecret>>> { entries ->
+                            val decrypted = entries.map { entry ->
+                                val plain = if (keyHex.length == 64) {
+                                    AdminSecurityHelper.decryptVaultSecret(keyHex, entry.cipherSecret, entry.ivHex)
+                                } else null
+                                DecryptedCeoSecret(
+                                    entry = entry,
+                                    plainSecret = plain ?: "",
+                                    decryptedOk = plain != null
+                                )
+                            }
+                            UiState.Success(decrypted)
+                        }
+                        .catch { error -> emit(unwrapStreamError(error, "Failed to load CEO Secret Vault")) }
+                } else {
+                    flowOf(UiState.Loading)
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
     val adminLogsState: StateFlow<UiState<List<AdminActivityLog>>> =
         _ceoVaultUnlocked
             .flatMapLatest { unlocked ->
@@ -395,6 +432,10 @@ class ClokartViewModel(
 
     fun clearLastPlacedOrder() {
         _lastPlacedOrderId.value = null
+    }
+
+    fun clearLastGeneratedRiderOtp() {
+        _lastGeneratedRiderOtp.value = null
     }
 
     fun markProductViewed(productId: String) {
@@ -551,7 +592,12 @@ class ClokartViewModel(
                 return@launch
             }
 
-            val upgradedCfg = repository.resetVaultLockoutAndUpgradeIfNeeded(cfg, enteredPassword)
+            var upgradedCfg = repository.resetVaultLockoutAndUpgradeIfNeeded(cfg, enteredPassword)
+            if (upgradedCfg.lockerKeyHex.length != 64) {
+                repository.ensureVaultLockerKey(upgradedCfg).onSuccess { keyHex ->
+                    upgradedCfg = upgradedCfg.copy(lockerKeyHex = keyHex)
+                }
+            }
             _adminSecurityConfig.value = upgradedCfg
             _ceoVaultUnlocked.value = true
             _vaultFreshVerifiedAtMs.value = System.currentTimeMillis()
@@ -590,7 +636,12 @@ class ClokartViewModel(
 
         viewModelScope.launch {
             _isBusy.value = true
-            val resetCfg = repository.resetVaultLockoutAndUpgradeIfNeeded(cfg)
+            var resetCfg = repository.resetVaultLockoutAndUpgradeIfNeeded(cfg)
+            if (resetCfg.lockerKeyHex.length != 64) {
+                repository.ensureVaultLockerKey(resetCfg).onSuccess { keyHex ->
+                    resetCfg = resetCfg.copy(lockerKeyHex = keyHex)
+                }
+            }
             _adminSecurityConfig.value = resetCfg
             _ceoVaultUnlocked.value = true
             _vaultFreshVerifiedAtMs.value = System.currentTimeMillis()
@@ -711,6 +762,80 @@ class ClokartViewModel(
     fun lockCeoVault() {
         _ceoVaultUnlocked.value = false
         _vaultFreshVerifiedAtMs.value = 0L
+    }
+
+    fun adminSaveCeoSecretEntry(
+        existingId: String = "",
+        title: String,
+        category: VaultEntryCategory,
+        usernameOrId: String,
+        plainSecret: String,
+        portalUrl: String,
+        notes: String
+    ) {
+        if (!isFounderAccount || !_ceoVaultUnlocked.value) {
+            _statusBanner.value = "Only Founder Tribhuvan Goyal with an unlocked Vault can save security secrets."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val keyResult = repository.ensureVaultLockerKey(_adminSecurityConfig.value)
+            val keyHex = keyResult.getOrNull()
+            if (keyHex.isNullOrBlank()) {
+                _statusBanner.value = keyResult.exceptionOrNull()?.message ?: "Could not initialize vault encryption key."
+                _isBusy.value = false
+                return@launch
+            }
+            if (_adminSecurityConfig.value?.lockerKeyHex != keyHex) {
+                _adminSecurityConfig.value = _adminSecurityConfig.value?.copy(lockerKeyHex = keyHex)
+            }
+            repository.saveCeoSecretEntry(
+                existingId = existingId,
+                lockerKeyHex = keyHex,
+                title = title,
+                category = category,
+                usernameOrId = usernameOrId,
+                plainSecret = plainSecret,
+                portalUrl = portalUrl,
+                notes = notes
+            )
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = if (existingId.isBlank()) "VAULT_SECRET_ADDED" else "VAULT_SECRET_UPDATED",
+                        targetId = title.trim().take(60),
+                        summary = "${if (existingId.isBlank()) "Added" else "Updated"} vault credential: ${title.trim().take(80)}"
+                    )
+                    _statusBanner.value = "${title.trim()} encrypted & saved in CEO Vault!"
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.message ?: "Failed to save encrypted credential"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminDeleteCeoSecretEntry(entry: CeoSecretEntry) {
+        if (!isFounderAccount || !_ceoVaultUnlocked.value) return
+        if (entry.systemKey == CeoSecretEntry.SYSTEM_KEY_MASTER_PASSWORD) {
+            _statusBanner.value = "Use 'Change Master Password' to update your Vault Master Password."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.deleteCeoSecretEntry(entry.id)
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "VAULT_SECRET_DELETED",
+                        targetId = entry.id,
+                        summary = "Removed vault credential: ${entry.title.take(80)}"
+                    )
+                    _statusBanner.value = "Removed ${entry.title} from CEO Vault."
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.message ?: "Could not remove entry"
+                }
+            _isBusy.value = false
+        }
     }
 
     fun addToCart(
@@ -1139,7 +1264,8 @@ class ClokartViewModel(
     fun adminAssignOwnRider(
         order: Order,
         rider: DeliveryPartner,
-        estimatedDelivery: String
+        estimatedDelivery: String,
+        pickupLocation: String = ""
     ) {
         if (!hasFleetPermission()) {
             _statusBanner.value = "Only CEO Tribhuvan Goyal or Authorized Employees can assign delivery riders."
@@ -1154,7 +1280,8 @@ class ClokartViewModel(
                 rider = rider,
                 estimatedDelivery = estimatedDelivery,
                 otp = otp,
-                otpHash = otpHash
+                otpHash = otpHash,
+                pickupLocation = pickupLocation
             )
                 .onSuccess {
                     logIfCeo(
@@ -1162,7 +1289,7 @@ class ClokartViewModel(
                         targetId = order.id,
                         summary = "Assigned #${order.id.takeLast(6).uppercase()} to ${rider.name} (${rider.email})"
                     )
-                    _statusBanner.value = "Assigned to ${rider.name}! Customer gets 4-digit OTP when rider confirms pickup."
+                    _statusBanner.value = "Assigned to ${rider.name}! Pickup hub & route details shared in Rider App."
                 }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Failed to assign delivery rider" }
             _isBusy.value = false
@@ -1195,9 +1322,32 @@ class ClokartViewModel(
             _isBusy.value = true
             repository.riderMarkOutForDelivery(order, riderName)
                 .onSuccess {
-                    _statusBanner.value = "Pickup confirmed! Customer's 4-digit Delivery OTP is now unlocked in their Trivokart app."
+                    _statusBanner.value = "Pickup confirmed! Navigate via Google Maps to customer, then tap Generate OTP & Send SMS."
                 }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Could not confirm pickup" }
+            _isBusy.value = false
+        }
+    }
+
+    fun riderGenerateAndSendDeliveryOtp(order: Order, onOtpReadyForSms: (String) -> Unit) {
+        val riderName = myRiderProfile.value?.name
+            ?.ifBlank { currentUserName }
+            ?: currentUserName.ifBlank { "Trivokart Partner" }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val otp = AdminSecurityHelper.generateFourDigitOtp()
+            val otpHash = AdminSecurityHelper.hashDeliveryOtp(order.id, otp)
+            repository.riderGenerateAndSendDeliveryOtp(
+                order = order,
+                otp = otp,
+                otpHash = otpHash,
+                riderName = riderName
+            )
+                .onSuccess {
+                    _statusBanner.value = "Doorstep OTP generated! Opening SMS for ${order.customerPhone}."
+                    onOtpReadyForSms(otp)
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Could not generate delivery OTP" }
             _isBusy.value = false
         }
     }
@@ -1373,7 +1523,13 @@ class ClokartViewModel(
                         targetId = request.email,
                         summary = "Issued 6-digit onboarding OTP for ${request.name} (${request.email})"
                     )
-                    _statusBanner.value = "OTP $otp6 generated for ${request.name}! Share it so they can log in."
+                    _lastGeneratedRiderOtp.value = RiderOtpDispatchInfo(
+                        riderName = request.name,
+                        riderEmail = request.email,
+                        riderPhone = request.phone,
+                        otp6 = otp6
+                    )
+                    _statusBanner.value = "OTP $otp6 generated for ${request.name}! Send SMS to ${request.phone}."
                 }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Failed to approve rider request" }
             _isBusy.value = false
@@ -1420,7 +1576,13 @@ class ClokartViewModel(
                         targetId = email.trim().lowercase(),
                         summary = "Issued direct 6-digit OTP invite for ${name.trim()} (${email.trim().lowercase()})"
                     )
-                    _statusBanner.value = "OTP $otp6 created for ${name.trim()}! Share via WhatsApp/Call."
+                    _lastGeneratedRiderOtp.value = RiderOtpDispatchInfo(
+                        riderName = name.trim(),
+                        riderEmail = email.trim().lowercase(),
+                        riderPhone = phone.trim(),
+                        otp6 = otp6
+                    )
+                    _statusBanner.value = "OTP $otp6 created for ${name.trim()}! Send SMS to ${phone.trim()}."
                 }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Failed to create rider OTP invite" }
             _isBusy.value = false

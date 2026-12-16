@@ -158,6 +158,7 @@ private fun DeliveryAuthenticatedShell(
                 onBackToStore = onSwitchToStore,
                 onSignOut = { signOut(credentialManager, scope) },
                 onStartDelivery = viewModel::riderStartDelivery,
+                onGenerateAndSendDeliveryOtp = viewModel::riderGenerateAndSendDeliveryOtp,
                 onCompleteDeliveryWithOtp = viewModel::riderCompleteDelivery,
                 onSubmitOnboardingRequest = viewModel::submitRiderOnboardingRequest,
                 onVerifyOnboardingOtp = { otp, face, phone, emerg, id4 ->

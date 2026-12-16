@@ -238,6 +238,8 @@ data class Order(
     val assignedRiderFaceBase64: String = "",
     val deliveryOtpHash: String = "",
     val deliveryOtpEnteredHash: String = "",
+    val pickupLocation: String = "",
+    val otpSentByRider: Boolean = false,
     val codSettledToCompany: Boolean = false,
     val codSettledAt: Timestamp? = null,
     val codSettlementRef: String = "",
@@ -245,6 +247,13 @@ data class Order(
     val items: List<OrderLineItem> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+data class RiderOtpDispatchInfo(
+    val riderName: String,
+    val riderEmail: String,
+    val riderPhone: String,
+    val otp6: String
 )
 
 enum class StaffRole(val label: String) {
@@ -603,11 +612,53 @@ data class AdminSecurityConfig(
     val twoFactorEnabled: Boolean = false,
     val totpSecretBase32: String = "",
     val biometricQuickEnabled: Boolean = true,
+    val lockerKeyHex: String = "",
     val failedAttempts: Long = 0L,
     val lockedUntilEpochMs: Long = 0L,
     val updatedBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+enum class VaultEntryCategory(val label: String) {
+    COMPANY_SYSTEM("System & Vault"),
+    BANK_PAYMENT("Bank & UPI"),
+    DELIVERY_COURIER("Courier & Fleet"),
+    CLOUD_ADMIN("Web, App & Admin"),
+    GODOWN_OFFICE("Office & Locks");
+
+    companion object {
+        fun fromRaw(raw: String): VaultEntryCategory =
+            entries.firstOrNull { it.name == raw } ?: COMPANY_SYSTEM
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class CeoSecretEntry(
+    @DocumentId val id: String = "",
+    val title: String = "",
+    val category: String = VaultEntryCategory.COMPANY_SYSTEM.name,
+    val usernameOrId: String = "",
+    val cipherSecret: String = "",
+    val ivHex: String = "",
+    val portalUrl: String = "",
+    val notes: String = "",
+    val systemKey: String = "",
+    val updatedBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    companion object {
+        const val DOC_CEO_MASTER_PASSWORD = "system_ceo_master_password"
+        const val SYSTEM_KEY_MASTER_PASSWORD = "CEO_MASTER_PASSWORD"
+    }
+}
+
+data class DecryptedCeoSecret(
+    val entry: CeoSecretEntry,
+    val plainSecret: String,
+    val decryptedOk: Boolean
 )
 
 @Keep

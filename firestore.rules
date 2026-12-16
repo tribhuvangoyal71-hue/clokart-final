@@ -179,6 +179,8 @@ service cloud.firestore {
              (!('assignedRiderFaceBase64' in data) || (data.assignedRiderFaceBase64 is string && data.assignedRiderFaceBase64.size() <= 220000)) &&
              (!('deliveryOtpHash' in data) || (data.deliveryOtpHash is string && data.deliveryOtpHash.size() <= 64)) &&
              (!('deliveryOtpEnteredHash' in data) || (data.deliveryOtpEnteredHash is string && data.deliveryOtpEnteredHash.size() <= 64)) &&
+             (!('pickupLocation' in data) || (data.pickupLocation is string && data.pickupLocation.size() <= 280)) &&
+             (!('otpSentByRider' in data) || data.otpSentByRider is bool) &&
              (!('codSettledToCompany' in data) || data.codSettledToCompany is bool) &&
              (!('codSettledAt' in data) || data.codSettledAt is timestamp) &&
              (!('codSettlementRef' in data) || (data.codSettlementRef is string && data.codSettlementRef.size() <= 80)) &&
@@ -198,7 +200,7 @@ service cloud.firestore {
              (!('discountInr' in data) || (data.discountInr is number && data.discountInr >= 0 && data.discountInr <= data.subtotalInr * 0.5 && data.discountInr <= 5000)) &&
              (!('couponCode' in data) || (data.couponCode is string && data.couponCode.size() <= 30)) &&
              data.totalInr is number && data.totalInr > 0 && data.totalInr <= 100000000 &&
-             isValidOrderMutableFields(data) &&
+             data.trackingNote is string && data.trackingNote.size() <= 250 &&
              data.items is list && data.items.size() >= 1 && data.items.size() <= 6 && data.items[0] is map;
     }
 
@@ -263,8 +265,21 @@ service cloud.firestore {
              (!('twoFactorEnabled' in data) || data.twoFactorEnabled is bool) &&
              (!('totpSecretBase32' in data) || (data.totpSecretBase32 is string && data.totpSecretBase32.size() <= 128)) &&
              (!('biometricQuickEnabled' in data) || data.biometricQuickEnabled is bool) &&
+             (!('lockerKeyHex' in data) || (data.lockerKeyHex is string && data.lockerKeyHex.size() <= 128)) &&
              (!('failedAttempts' in data) || (data.failedAttempts is int && data.failedAttempts >= 0 && data.failedAttempts <= 100)) &&
              (!('lockedUntilEpochMs' in data) || (data.lockedUntilEpochMs is int && data.lockedUntilEpochMs >= 0)) &&
+             data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidCeoSecretEntry(data) {
+      return data.title is string && data.title.size() >= 2 && data.title.size() <= 100 &&
+             data.category is string && data.category in ['COMPANY_SYSTEM', 'BANK_PAYMENT', 'DELIVERY_COURIER', 'CLOUD_ADMIN', 'GODOWN_OFFICE'] &&
+             (!('usernameOrId' in data) || (data.usernameOrId is string && data.usernameOrId.size() <= 160)) &&
+             data.cipherSecret is string && data.cipherSecret.size() >= 4 && data.cipherSecret.size() <= 4000 &&
+             data.ivHex is string && data.ivHex.size() == 24 && data.ivHex.matches('^[a-fA-F0-9]{24}$') &&
+             (!('portalUrl' in data) || (data.portalUrl is string && data.portalUrl.size() <= 240)) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+             (!('systemKey' in data) || (data.systemKey is string && data.systemKey.size() <= 40)) &&
              data.updatedBy is string && data.updatedBy == request.auth.uid;
     }
 
@@ -431,12 +446,23 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(productId);
       }
 
-      // Customer-private 4-digit delivery OTPs (riders CANNOT read these; only customer owner or CEO)
+      // Customer-private 4-digit delivery OTPs (riders CANNOT read these; only customer owner or CEO can read.
+      // Staff or the assigned approved rider on an active order may write the freshly generated OTP for the customer.)
       match /delivery_otps/{orderId} {
         allow get: if isValidId(userId) && isValidId(orderId) && (isOwner(userId) || isAdmin());
         allow list: if isOwner(userId) || isAdmin();
 
-        allow create, update: if isStaffOperator() &&
+        allow create, update: if (
+                                   isStaffOperator() ||
+                                   (
+                                     isApprovedRider() &&
+                                     exists(/databases/$(database)/documents/orders/$(orderId)) &&
+                                     get(/databases/$(database)/documents/orders/$(orderId)).data.userId == userId &&
+                                     'assignedRiderEmail' in get(/databases/$(database)/documents/orders/$(orderId)).data &&
+                                     get(/databases/$(database)/documents/orders/$(orderId)).data.assignedRiderEmail == request.auth.token.email.lower() &&
+                                     get(/databases/$(database)/documents/orders/$(orderId)).data.status in ['PACKING', 'SHIPPED']
+                                   )
+                                 ) &&
                                  isValidId(userId) &&
                                  isValidId(orderId) &&
                                  incoming().orderId == orderId &&
@@ -513,6 +539,7 @@ service cloud.firestore {
                              'status', 'paymentStatus', 'trackingNote',
                              'courierPartner', 'awbNumber', 'trackingUrl', 'estimatedDelivery',
                              'assignedRiderEmail', 'assignedRiderName', 'assignedRiderPhone', 'assignedRiderFaceBase64',
+                             'pickupLocation', 'otpSentByRider',
                              'deliveryOtpHash', 'deliveryOtpEnteredHash',
                              'codSettledToCompany', 'codSettledAt', 'codSettlementRef', 'codVerifiedBy',
                              'updatedAt'
@@ -525,6 +552,7 @@ service cloud.firestore {
                              'status', 'trackingNote',
                              'courierPartner', 'awbNumber', 'trackingUrl', 'estimatedDelivery',
                              'assignedRiderEmail', 'assignedRiderName', 'assignedRiderPhone', 'assignedRiderFaceBase64',
+                             'pickupLocation', 'otpSentByRider',
                              'deliveryOtpHash',
                              'codSettledToCompany', 'codSettledAt', 'codSettlementRef', 'codVerifiedBy',
                              'updatedAt'
@@ -540,18 +568,32 @@ service cloud.firestore {
                            'email' in request.auth.token &&
                            existing().assignedRiderEmail == request.auth.token.email.lower() &&
                            isApprovedRider() &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'status', 'paymentStatus', 'trackingNote', 'deliveryOtpEnteredHash', 'updatedAt'
-                           ]) &&
                            (
                              (
                                existing().status in ['PLACED', 'PACKING'] &&
                                incoming().status == 'SHIPPED' &&
-                               incoming().paymentStatus == existing().paymentStatus
+                               incoming().paymentStatus == existing().paymentStatus &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'status', 'trackingNote', 'updatedAt'
+                               ])
+                             ) ||
+                             (
+                               existing().status == 'SHIPPED' &&
+                               incoming().status == 'SHIPPED' &&
+                               incoming().paymentStatus == existing().paymentStatus &&
+                               incoming().deliveryOtpHash is string &&
+                               incoming().deliveryOtpHash.size() == 64 &&
+                               incoming().otpSentByRider == true &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'deliveryOtpHash', 'deliveryOtpEnteredHash', 'otpSentByRider', 'trackingNote', 'updatedAt'
+                               ])
                              ) ||
                              (
                                existing().status == 'SHIPPED' &&
                                incoming().status == 'DELIVERED' &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'status', 'paymentStatus', 'trackingNote', 'deliveryOtpEnteredHash', 'updatedAt'
+                               ]) &&
                                (
                                  !('deliveryOtpHash' in existing()) ||
                                  existing().deliveryOtpHash == '' ||
@@ -850,7 +892,7 @@ service cloud.firestore {
                        incoming().keys().hasAll(['ceoEmail', 'saltHex', 'passwordHashHex', 'updatedBy', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly([
                          'ceoEmail', 'saltHex', 'passwordHashHex', 'hashAlgorithm',
-                         'twoFactorEnabled', 'totpSecretBase32', 'biometricQuickEnabled',
+                         'twoFactorEnabled', 'totpSecretBase32', 'biometricQuickEnabled', 'lockerKeyHex',
                          'failedAttempts', 'lockedUntilEpochMs',
                          'updatedBy', 'createdAt', 'updatedAt'
                        ]) &&
@@ -865,13 +907,44 @@ service cloud.firestore {
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'ceoEmail', 'saltHex', 'passwordHashHex', 'hashAlgorithm',
-                         'twoFactorEnabled', 'totpSecretBase32', 'biometricQuickEnabled',
+                         'twoFactorEnabled', 'totpSecretBase32', 'biometricQuickEnabled', 'lockerKeyHex',
                          'failedAttempts', 'lockedUntilEpochMs',
                          'updatedBy', 'updatedAt'
                        ]) &&
                        isAdmin();
 
       allow delete: if false;
+    }
+
+    // CEO-Only Encrypted Company Access & Password Vault (strictly readable/writable ONLY by verified Founder/CEO)
+    match /ceo_secret_vault/{entryId} {
+      allow get: if isAdmin() && isValidId(entryId);
+      allow list: if isBootstrappedAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidId(entryId) &&
+                       isValidCeoSecretEntry(incoming()) &&
+                       incoming().keys().hasAll([
+                         'title', 'category', 'cipherSecret', 'ivHex', 'updatedBy', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'title', 'category', 'usernameOrId', 'cipherSecret', 'ivHex',
+                         'portalUrl', 'notes', 'systemKey', 'updatedBy', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isAdmin() &&
+                       isValidId(entryId) &&
+                       isValidCeoSecretEntry(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'category', 'usernameOrId', 'cipherSecret', 'ivHex',
+                         'portalUrl', 'notes', 'systemKey', 'updatedBy', 'updatedAt'
+                       ]);
+
+      allow delete: if isAdmin() && isValidId(entryId);
     }
 
     // Immutable append-only CEO Security & Operations Activity Logs

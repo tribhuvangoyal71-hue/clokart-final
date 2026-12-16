@@ -995,8 +995,9 @@ test("Mandatory customer phone enforcement, CEO-authorized Employee RBAC (OTP/Di
     })
   );
 
-  // Employee assigns Vikram + writes 4-digit OTP hash + private customer OTP
+  // Employee assigns Vikram + pickupLocation + initial 4-digit OTP hash + private customer OTP
   const doorOtpHash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+  const doorstepOtpHash = "a665a45920422f9d417e4867efdc4fb8a04a1f3fff1fa07e998e86f7f7a27ae3";
   await assertSucceeds(
     empDb.collection("orders").doc("ord_cod_1").update({
       status: "PACKING",
@@ -1005,6 +1006,7 @@ test("Mandatory customer phone enforcement, CEO-authorized Employee RBAC (OTP/Di
       assignedRiderName: "Vikram Singh",
       assignedRiderPhone: "+919877766655",
       assignedRiderFaceBase64: facePhoto,
+      pickupLocation: "Trivokart Hub, MI Road Jaipur",
       deliveryOtpHash: doorOtpHash,
       trackingNote: "Assigned to Vikram Singh",
       updatedAt: new Date(Date.now() - 300),
@@ -1021,7 +1023,7 @@ test("Mandatory customer phone enforcement, CEO-authorized Employee RBAC (OTP/Di
   // Employee CANNOT read customer's private OTP subcollection
   await assertFails(empDb.collection("users").doc(ALICE_UID).collection("delivery_otps").doc("ord_cod_1").get());
 
-  // Vikram picks up -> SHIPPED, then delivers with OTP -> DELIVERED & PAID
+  // Vikram picks up -> SHIPPED, generates doorstep OTP upon reaching customer -> SMS/delivery_otps, then delivers with OTP -> DELIVERED & PAID
   await assertSucceeds(
     riderDb.collection("orders").doc("ord_cod_1").update({
       status: "SHIPPED",
@@ -1029,11 +1031,30 @@ test("Mandatory customer phone enforcement, CEO-authorized Employee RBAC (OTP/Di
       updatedAt: new Date(Date.now() - 250),
     })
   );
+  // Rider CANNOT read Alice's private OTP doc, even after generating it
+  await assertSucceeds(
+    riderDb.collection("orders").doc("ord_cod_1").update({
+      deliveryOtpHash: doorstepOtpHash,
+      deliveryOtpEnteredHash: "",
+      otpSentByRider: true,
+      trackingNote: "Doorstep Delivery OTP sent to customer SMS",
+      updatedAt: new Date(Date.now() - 230),
+    })
+  );
+  await assertSucceeds(
+    riderDb.collection("users").doc(ALICE_UID).collection("delivery_otps").doc("ord_cod_1").set({
+      orderId: "ord_cod_1",
+      otp: "7391",
+      riderName: "Vikram Singh",
+      createdAt: now,
+    })
+  );
+  await assertFails(riderDb.collection("users").doc(ALICE_UID).collection("delivery_otps").doc("ord_cod_1").get());
   await assertSucceeds(
     riderDb.collection("orders").doc("ord_cod_1").update({
       status: "DELIVERED",
       paymentStatus: "PAID",
-      deliveryOtpEnteredHash: doorOtpHash,
+      deliveryOtpEnteredHash: doorstepOtpHash,
       trackingNote: "Delivered + COD Collected",
       updatedAt: new Date(Date.now() - 200),
     })
@@ -1094,5 +1115,76 @@ test("Mandatory customer phone enforcement, CEO-authorized Employee RBAC (OTP/Di
   });
   await assertSucceeds(settleBatch.commit());
 });
+
+test("CEO-Only Secret & Password Vault (/ceo_secret_vault) strictly isolated from employees, riders, customers, and spoofed accounts", async () => {
+  const ceoDb = ceoContext().firestore();
+  const spoofDb = spoofedCeoContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@gmail.com", email_verified: true }).firestore();
+  const empEmail = "manager.vault@gmail.com";
+  const empDb = testEnv.authenticatedContext("emp_vault_1", { email: empEmail, email_verified: true }).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    ceoDb.collection("staff_employees").doc(empEmail).set({
+      email: empEmail,
+      name: "Vault Blocked Employee",
+      phone: "+919800001122",
+      role: "OPERATIONS_EXECUTIVE",
+      active: true,
+      addedBy: CEO_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  const secretPayload = {
+    title: "CEO Vault Master Password",
+    category: "COMPANY_SYSTEM",
+    usernameOrId: CEO_EMAIL,
+    cipherSecret: "U2FsdGVkX19EncryptedSecretPayloadBase64Example==",
+    ivHex: "0123456789abcdef01234567",
+    portalUrl: "Trivokart CEO Console",
+    notes: "Auto-synced master vault password",
+    systemKey: "CEO_MASTER_PASSWORD",
+    updatedBy: CEO_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Non-CEO actors (customers, active employees, spoofed email_verified=false) are strictly denied
+  await assertFails(aliceDb.collection("ceo_secret_vault").doc("system_master").set(secretPayload));
+  await assertFails(empDb.collection("ceo_secret_vault").doc("system_master").set(secretPayload));
+  await assertFails(spoofDb.collection("ceo_secret_vault").doc("system_master").set(secretPayload));
+
+  // Invalid IV or category rejected even for CEO
+  await assertFails(
+    ceoDb.collection("ceo_secret_vault").doc("bad_iv").set({
+      ...secretPayload,
+      ivHex: "short",
+    })
+  );
+
+  // Verified CEO creates, lists, updates, and deletes vault credentials
+  await assertSucceeds(ceoDb.collection("ceo_secret_vault").doc("system_master").set(secretPayload));
+  await assertSucceeds(ceoDb.collection("ceo_secret_vault").get());
+
+  // Employee and customer still cannot read or list after creation
+  await assertFails(empDb.collection("ceo_secret_vault").doc("system_master").get());
+  await assertFails(empDb.collection("ceo_secret_vault").get());
+  await assertFails(aliceDb.collection("ceo_secret_vault").doc("system_master").get());
+
+  await assertSucceeds(
+    ceoDb.collection("ceo_secret_vault").doc("system_master").update({
+      cipherSecret: "NewRotatedEncryptedSecretPayloadBase64Value==",
+      ivHex: "fedcba9876543210fedcba98",
+      notes: "Password updated by CEO",
+      updatedBy: CEO_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  await assertSucceeds(ceoDb.collection("ceo_secret_vault").doc("system_master").delete());
+});
+
 
 
