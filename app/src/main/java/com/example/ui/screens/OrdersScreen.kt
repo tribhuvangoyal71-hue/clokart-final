@@ -23,17 +23,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AssignmentReturn
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DirectionsBike
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LocalShipping
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Pin
 import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,7 +69,10 @@ import com.example.model.Order
 import com.example.model.OrderReturnType
 import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
+import com.example.model.RefundStatus
+import com.example.model.StorePaymentSettings
 import com.example.ui.components.RiderFaceAvatar
+import com.example.ui.components.ScreenGuideBanner
 import com.example.ui.components.copyTextToClipboard
 import com.example.ui.components.formatInr
 import com.example.ui.theme.AmberContainer
@@ -85,18 +91,29 @@ private val quickReturnReasons = listOf(
     "Quality not as expected"
 )
 
+private val quickCancelReasons = listOf(
+    "Changed my mind",
+    "Ordered wrong item / size",
+    "Delivery time too long",
+    "Paid via wrong method"
+)
+
 @Composable
 fun OrdersScreen(
     ordersState: UiState<List<Order>>,
     isBusy: Boolean,
     customerDeliveryOtps: Map<String, String> = emptyMap(),
-    onCancelOrder: (String) -> Unit,
+    onCancelOrder: (Order, String, String) -> Unit,
+    onRequestRefund: (Order, String, String) -> Unit = { _, _, _ -> },
     onRequestReturn: (String, OrderReturnType, String) -> Unit = { _, _, _ -> },
+    onOpenPaymentHistory: () -> Unit = {},
     onExploreCatalog: () -> Unit,
     onStatusMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var returnDialogOrder by remember { mutableStateOf<Order?>(null) }
+    var cancelDialogOrder by remember { mutableStateOf<Order?>(null) }
+    var refundDialogOrder by remember { mutableStateOf<Order?>(null) }
 
     when (ordersState) {
         is UiState.Loading -> {
@@ -140,12 +157,21 @@ fun OrdersScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(18.dp))
-                        Button(
-                            onClick = onExploreCatalog,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.testTag("orders_browse_button")
-                        ) {
-                            Text("Start Shopping")
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(
+                                onClick = onExploreCatalog,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.testTag("orders_browse_button")
+                            ) {
+                                Text("Start Shopping")
+                            }
+                            OutlinedButton(
+                                onClick = onOpenPaymentHistory,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.testTag("orders_empty_payment_history_button")
+                            ) {
+                                Text("Payment History")
+                            }
                         }
                     }
                 }
@@ -158,9 +184,42 @@ fun OrdersScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 item {
-                    Text(
-                        text = "My Orders & Live Tracking (${orders.size})",
-                        style = MaterialTheme.typography.headlineSmall
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "My Orders (${orders.size})",
+                            style = MaterialTheme.typography.headlineSmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = onOpenPaymentHistory,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("orders_payment_history_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AccountBalanceWallet,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Payment History", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+
+                item {
+                    ScreenGuideBanner(
+                        title = "Order Cancel, Refund & Delivery OTP Guide",
+                        steps = listOf(
+                            "Order cancel karne ke liye 'Cancel Order' dabayein (Placed / Packing status me). Agar UPI se pay kiya hai to apna Refund UPI ID wahi daalein.",
+                            "Agar bina UPI ID daale cancel ho gaya, to neeche 'Request Refund / Add UPI ID' button ya upar 'Payment History' me jaakar claim karein.",
+                            "Rider pickup confirm karte hi aapka 4-digit Doorstep Delivery OTP yahin orange box me dikh jaayega."
+                        ),
+                        testTag = "orders_guide_banner"
                     )
                 }
 
@@ -169,13 +228,40 @@ fun OrdersScreen(
                         order = order,
                         deliveryOtp = customerDeliveryOtps[order.id].orEmpty(),
                         isBusy = isBusy,
-                        onCancel = { onCancelOrder(order.id) },
+                        onOpenCancelDialog = { cancelDialogOrder = order },
+                        onOpenRefundDialog = { refundDialogOrder = order },
                         onOpenReturnDialog = { returnDialogOrder = order },
                         onStatusMessage = onStatusMessage
                     )
                 }
             }
         }
+    }
+
+    val targetCancelOrder = cancelDialogOrder
+    if (targetCancelOrder != null) {
+        CancelOrderRefundDialog(
+            order = targetCancelOrder,
+            isBusy = isBusy,
+            onDismiss = { cancelDialogOrder = null },
+            onConfirmCancel = { reason, refundUpiId ->
+                onCancelOrder(targetCancelOrder, reason, refundUpiId)
+                cancelDialogOrder = null
+            }
+        )
+    }
+
+    val targetRefundOrder = refundDialogOrder
+    if (targetRefundOrder != null) {
+        RequestCancellationRefundDialog(
+            order = targetRefundOrder,
+            isBusy = isBusy,
+            onDismiss = { refundDialogOrder = null },
+            onSubmit = { refundUpiId, note ->
+                onRequestRefund(targetRefundOrder, refundUpiId, note)
+                refundDialogOrder = null
+            }
+        )
     }
 
     val targetOrder = returnDialogOrder
@@ -197,7 +283,8 @@ private fun OrderTrackingCard(
     order: Order,
     deliveryOtp: String,
     isBusy: Boolean,
-    onCancel: () -> Unit,
+    onOpenCancelDialog: () -> Unit,
+    onOpenRefundDialog: () -> Unit,
     onOpenReturnDialog: () -> Unit,
     onStatusMessage: (String) -> Unit
 ) {
@@ -617,12 +704,118 @@ private fun OrderTrackingCard(
                 )
             }
 
-            if (status == OrderStatus.PLACED) {
+            if (status == OrderStatus.CANCELLED && order.cancelReason.isNotBlank()) {
+                Text(
+                    text = "Cancel Reason: ${order.cancelReason}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (payment == PaymentMethod.ONLINE &&
+                (status == OrderStatus.CANCELLED ||
+                    (order.refundStatus.isNotBlank() &&
+                        order.refundStatus != RefundStatus.NONE.name &&
+                        order.refundStatus != RefundStatus.NOT_REQUIRED.name))
+            ) {
+                val refundEnum = RefundStatus.fromRaw(order.refundStatus)
+                val effectiveAmount = if (order.refundAmountInr > 0.0) order.refundAmountInr else order.totalInr
+                val boxColor = when (refundEnum) {
+                    RefundStatus.REFUND_COMPLETED -> MintContainer
+                    RefundStatus.REFUND_REQUESTED, RefundStatus.REFUND_PROCESSING -> AmberContainer
+                    RefundStatus.REFUND_DECLINED -> MaterialTheme.colorScheme.errorContainer
+                    else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                }
+                val textColor = when (refundEnum) {
+                    RefundStatus.REFUND_COMPLETED -> MintSuccess
+                    RefundStatus.REFUND_REQUESTED, RefundStatus.REFUND_PROCESSING -> AmberOnContainer
+                    RefundStatus.REFUND_DECLINED -> MaterialTheme.colorScheme.onErrorContainer
+                    else -> MaterialTheme.colorScheme.onSecondaryContainer
+                }
+                val refundIcon = when (refundEnum) {
+                    RefundStatus.REFUND_COMPLETED -> Icons.Rounded.CheckCircle
+                    RefundStatus.REFUND_REQUESTED, RefundStatus.REFUND_PROCESSING -> Icons.Rounded.Schedule
+                    else -> Icons.Rounded.ErrorOutline
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = boxColor,
+                    modifier = Modifier.fillMaxWidth().testTag("order_refund_box_${order.id}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = refundIcon,
+                                contentDescription = null,
+                                tint = textColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Refund: ${refundEnum.label} • ${formatInr(effectiveAmount)}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = textColor
+                            )
+                        }
+                        if (order.refundUpiId.isNotBlank()) {
+                            Text(
+                                text = "Refund UPI ID: ${order.refundUpiId}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = textColor
+                            )
+                        }
+                        if (order.refundTxnRef.isNotBlank()) {
+                            Text(
+                                text = "Refund UTR Ref: ${order.refundTxnRef}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = textColor
+                            )
+                        }
+                        if (order.refundNote.isNotBlank()) {
+                            Text(
+                                text = order.refundNote,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = textColor
+                            )
+                        }
+                        if (refundEnum == RefundStatus.NONE ||
+                            refundEnum == RefundStatus.NOT_REQUIRED ||
+                            refundEnum == RefundStatus.REFUND_DECLINED ||
+                            refundEnum == RefundStatus.REFUND_REQUESTED
+                        ) {
+                            Button(
+                                onClick = onOpenRefundDialog,
+                                enabled = !isBusy,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
+                                modifier = Modifier.fillMaxWidth().testTag("order_request_refund_${order.id}")
+                            ) {
+                                Text(
+                                    if (refundEnum == RefundStatus.REFUND_REQUESTED) {
+                                        "Update Refund UPI ID"
+                                    } else {
+                                        "Request Refund / Add UPI ID"
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (status == OrderStatus.PLACED || status == OrderStatus.PACKING) {
                 OutlinedButton(
-                    onClick = onCancel,
+                    onClick = onOpenCancelDialog,
                     enabled = !isBusy,
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("order_cancel_button_${order.id}")
                 ) {
                     Text("Cancel Order")
                 }
@@ -648,6 +841,115 @@ private fun OrderTrackingCard(
             }
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CancelOrderRefundDialog(
+    order: Order,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirmCancel: (reason: String, refundUpiId: String) -> Unit
+) {
+    val isOnline = order.paymentMethod == PaymentMethod.ONLINE.name
+    var selectedReason by remember(order.id) { mutableStateOf(quickCancelReasons.first()) }
+    var extraNote by remember(order.id) { mutableStateOf("") }
+    var refundUpiId by remember(order.id) { mutableStateOf(order.refundUpiId) }
+
+    val trimmedUpi = refundUpiId.trim()
+    val upiValidOrBlank = trimmedUpi.isEmpty() || StorePaymentSettings.upiIdRegex.matches(trimmedUpi)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Cancel Order #${order.id.takeLast(6).uppercase()}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Select reason for cancellation:",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    quickCancelReasons.forEach { reason ->
+                        FilterChip(
+                            selected = selectedReason == reason,
+                            onClick = { selectedReason = reason },
+                            label = { Text(reason) }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = extraNote,
+                    onValueChange = { extraNote = it.take(160) },
+                    label = { Text("Additional note (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (isOnline) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MintContainer.copy(alpha = 0.7f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Online UPI Refund (${formatInr(order.totalInr)})",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MintSuccess
+                            )
+                            Text(
+                                text = "Enter your UPI ID now to send your refund request automatically, or submit it later from Payment History.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = refundUpiId,
+                        onValueChange = { refundUpiId = it.take(80) },
+                        label = { Text("Refund UPI ID (recommended)") },
+                        placeholder = { Text("e.g. yourname@okicici") },
+                        singleLine = true,
+                        isError = !upiValidOrBlank,
+                        modifier = Modifier.fillMaxWidth().testTag("cancel_refund_upi_input")
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val combinedReason = if (extraNote.isBlank()) {
+                        selectedReason
+                    } else {
+                        "$selectedReason — ${extraNote.trim()}"
+                    }
+                    onConfirmCancel(combinedReason, if (isOnline) trimmedUpi else "")
+                },
+                enabled = !isBusy && (!isOnline || upiValidOrBlank),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.testTag("confirm_cancel_order_button")
+            ) {
+                Text(
+                    if (isOnline && trimmedUpi.isNotBlank()) "Cancel & Request Refund" else "Confirm Cancel"
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Keep Order")
+            }
+        }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

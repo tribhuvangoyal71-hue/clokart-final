@@ -19,6 +19,7 @@
         "featured": { "type": "boolean", "description": "Featured on home screen" },
         "imageKey": { "type": "string", "description": "Visual key for product artwork" },
         "imageBase64": { "type": "string", "description": "Optional compressed JPEG base64 product picture" },
+        "galleryImages": { "type": "array", "description": "Optional up to 4 additional compressed Base64 angle images" },
         "createdBy": { "type": "string", "description": "UID of admin who created the product" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
@@ -115,6 +116,8 @@
         "paymentStatus": { "type": "string", "enum": ["PAID", "PENDING_COD", "UPI_VERIFY_PENDING", "REFUNDED"] },
         "paymentRef": { "type": "string", "description": "Payment reference code" },
         "upiTxnRef": { "type": "string", "description": "Optional customer UPI UTR or app transaction ID" },
+        "merchantUpiId": { "type": "string", "description": "Merchant UPI ID snapshot used during online payment" },
+        "paymentChannel": { "type": "string", "description": "Payment channel used (e.g. GPay/PhonePe/Paytm, COD)" },
         "subtotalInr": { "type": "number", "description": "Items subtotal" },
         "deliveryFeeInr": { "type": "number", "description": "Delivery fee" },
         "discountInr": { "type": "number", "description": "Optional coupon discount applied" },
@@ -137,6 +140,18 @@
         },
         "returnType": { "type": "string", "enum": ["", "RETURN", "REPLACEMENT"], "description": "Return or replacement choice" },
         "returnReason": { "type": "string", "description": "Reason provided by customer for return or replacement" },
+        "cancelReason": { "type": "string", "description": "Reason provided by customer when cancelling order" },
+        "refundStatus": {
+          "type": "string",
+          "enum": ["", "NOT_REQUIRED", "REFUND_REQUESTED", "REFUND_PROCESSING", "REFUND_COMPLETED", "REFUND_DECLINED"],
+          "description": "Post-cancellation refund lifecycle status"
+        },
+        "refundAmountInr": { "type": "number", "description": "Refund amount approved or settled in INR" },
+        "refundUpiId": { "type": "string", "description": "Customer UPI ID for receiving cancellation refund" },
+        "refundTxnRef": { "type": "string", "description": "CEO UPI UTR reference for completed refund" },
+        "refundNote": { "type": "string", "description": "Customer or CEO refund status note" },
+        "refundRequestedAt": { "type": "string", "format": "date-time", "description": "Timestamp when customer requested refund" },
+        "refundCompletedAt": { "type": "string", "format": "date-time", "description": "Timestamp when CEO completed refund payout" },
         "trackingNote": { "type": "string", "description": "Order status note" },
         "courierPartner": { "type": "string", "description": "Courier company assigned by CEO (e.g. Delhivery, Shiprocket, BlueDart, India Post, Trivokart Delivery)" },
         "awbNumber": { "type": "string", "description": "Courier airway bill / consignment tracking number" },
@@ -257,6 +272,10 @@
         "email": { "type": "string", "description": "Lowercase verified Google email of employee" },
         "name": { "type": "string", "description": "Employee full name" },
         "phone": { "type": "string", "description": "Employee phone number" },
+        "upiId": { "type": "string", "description": "Optional employee UPI ID for direct salary transfers" },
+        "photoBase64": { "type": "string", "description": "Optional compressed JPEG base64 employee photo" },
+        "monthlySalaryInr": { "type": "number", "description": "Standard monthly base salary in INR" },
+        "departmentNote": { "type": "string", "description": "Optional department or responsibility notes" },
         "role": { "type": "string", "enum": ["DISPATCH_MANAGER", "OPERATIONS_EXECUTIVE", "FINANCE_CLERK"] },
         "active": { "type": "boolean", "description": "Whether employee authorization is active" },
         "addedBy": { "type": "string", "description": "CEO Firebase UID" },
@@ -264,6 +283,60 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "name", "phone", "role", "active", "addedBy", "createdAt", "updatedAt"]
+    },
+    "CustomerPaymentRecord": {
+      "title": "CustomerPaymentRecord",
+      "description": "Strictly customer-scoped payment and cancellation refund ledger entry under /users/{userId}/payment_history/{paymentId}",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Customer Firebase Auth UID" },
+        "orderId": { "type": "string", "description": "Associated order ID" },
+        "orderShortId": { "type": "string", "description": "Short display order tag" },
+        "title": { "type": "string", "description": "Summary of purchased items" },
+        "paymentMethod": { "type": "string", "enum": ["ONLINE", "COD"] },
+        "paymentStatus": { "type": "string", "enum": ["PAID", "PENDING_COD", "UPI_VERIFY_PENDING", "REFUNDED"] },
+        "paymentChannel": { "type": "string", "description": "UPI App or COD channel label" },
+        "merchantUpiId": { "type": "string", "description": "Trivokart merchant UPI ID snapshot" },
+        "upiTxnRef": { "type": "string", "description": "Customer UPI UTR reference" },
+        "paymentRef": { "type": "string", "description": "Formatted payment reference" },
+        "amountInr": { "type": "number", "description": "Order total paid or payable in INR" },
+        "orderStatus": { "type": "string", "description": "Latest order lifecycle status" },
+        "cancelReason": { "type": "string", "description": "Cancellation reason if cancelled" },
+        "refundStatus": { "type": "string", "enum": ["NONE", "NOT_REQUIRED", "REFUND_REQUESTED", "REFUND_PROCESSING", "REFUND_COMPLETED", "REFUND_DECLINED"] },
+        "refundAmountInr": { "type": "number", "description": "Refund amount in INR" },
+        "refundUpiId": { "type": "string", "description": "Customer UPI ID for receiving refund" },
+        "refundTxnRef": { "type": "string", "description": "CEO refund UTR transaction reference" },
+        "refundNote": { "type": "string", "description": "Refund tracking note" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "orderId", "title", "paymentMethod", "paymentStatus", "amountInr", "orderStatus", "refundStatus", "createdAt", "updatedAt"]
+    },
+    "SalaryPayout": {
+      "title": "SalaryPayout",
+      "description": "Strictly separate company employee salary payout record accessible ONLY by CEO and the specific employee",
+      "type": "object",
+      "properties": {
+        "employeeEmail": { "type": "string", "description": "Lowercase email of paid employee" },
+        "employeeName": { "type": "string", "description": "Employee full name" },
+        "employeeRole": { "type": "string", "enum": ["DISPATCH_MANAGER", "OPERATIONS_EXECUTIVE", "FINANCE_CLERK"] },
+        "employeeUpiId": { "type": "string", "description": "Optional employee UPI ID" },
+        "entryType": { "type": "string", "enum": ["SALARY", "BONUS", "ADVANCE", "EXPENSE_RECEIPT", "DEDUCTION"] },
+        "salaryMonth": { "type": "string", "description": "Salary period label e.g. December 2026" },
+        "baseSalaryInr": { "type": "number", "description": "Base monthly salary in INR" },
+        "bonusInr": { "type": "number", "description": "Optional incentive or bonus in INR" },
+        "deductionInr": { "type": "number", "description": "Optional deductions in INR" },
+        "netPaidInr": { "type": "number", "description": "Final net salary paid (base + bonus - deduction)" },
+        "paymentMode": { "type": "string", "enum": ["UPI_TRANSFER", "BANK_TRANSFER", "CASH_IN_HAND"] },
+        "transactionRef": { "type": "string", "description": "UPI UTR, bank transfer ref, or cash voucher number" },
+        "status": { "type": "string", "enum": ["PAID", "CONFIRMED_BY_EMPLOYEE"] },
+        "notes": { "type": "string", "description": "Optional payroll remark" },
+        "paidByUid": { "type": "string", "description": "CEO Firebase UID who recorded payout" },
+        "employeeConfirmedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employeeEmail", "employeeName", "employeeRole", "salaryMonth", "baseSalaryInr", "bonusInr", "deductionInr", "netPaidInr", "paymentMode", "transactionRef", "status", "paidByUid", "createdAt", "updatedAt"]
     },
     "DeliveryPartner": {
       "title": "DeliveryPartner",
@@ -371,6 +444,80 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["title", "category", "cipherSecret", "ivHex", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "CategorySetting": {
+      "title": "CategorySetting",
+      "description": "Custom category cover image uploaded by CEO for storefront vertical category rail",
+      "type": "object",
+      "properties": {
+        "categoryId": { "type": "string" },
+        "imageBase64": { "type": "string" },
+        "bannerNote": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["categoryId", "imageBase64", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "WarehouseHub": {
+      "title": "WarehouseHub",
+      "description": "Trivokart warehouse or dispatch pickup hub used by staff and riders",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "managerName": { "type": "string" },
+        "phone": { "type": "string" },
+        "addressLine": { "type": "string" },
+        "city": { "type": "string" },
+        "state": { "type": "string" },
+        "pincode": { "type": "string" },
+        "mapQuery": { "type": "string" },
+        "openingHours": { "type": "string" },
+        "primary": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "updatedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phone", "addressLine", "city", "pincode", "primary", "active", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Company wholesaler/vendor managed strictly by CEO and authorized staff",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "contactPerson": { "type": "string" },
+        "phone": { "type": "string" },
+        "email": { "type": "string" },
+        "upiId": { "type": "string" },
+        "gstNumber": { "type": "string" },
+        "address": { "type": "string" },
+        "categoryNote": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phone", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SupplierTransaction": {
+      "title": "SupplierTransaction",
+      "description": "Supplier purchase bills, payments sent, and receipts received ledger",
+      "type": "object",
+      "properties": {
+        "supplierId": { "type": "string" },
+        "supplierName": { "type": "string" },
+        "txnType": { "type": "string", "enum": ["PURCHASE_BILL", "PAYMENT_SENT", "RECEIPT_RECEIVED"] },
+        "amountInr": { "type": "number" },
+        "paymentMode": { "type": "string", "enum": ["UPI_TRANSFER", "BANK_TRANSFER", "CASH_IN_HAND", "CREDIT_BILL"] },
+        "referenceNo": { "type": "string" },
+        "notes": { "type": "string" },
+        "recordedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["supplierId", "supplierName", "txnType", "amountInr", "paymentMode", "recordedByUid", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -394,13 +541,21 @@
       "schema": { "$ref": "#/entities/OrderDeliveryOtp" },
       "description": "Customer-private 4-digit delivery OTPs for Trivokart own-fleet doorstep verification"
     },
+    "/users/{userId}/payment_history/{paymentId}": {
+      "schema": { "$ref": "#/entities/CustomerPaymentRecord" },
+      "description": "Customer-only UPI/COD payment history & post-cancellation refund ledger"
+    },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
-      "description": "Customer orders with UPI verification, server-validated pricing, rider face photo, OTP doorstep delivery, and COD company settlement tracking"
+      "description": "Customer orders with UPI verification, server-validated pricing, rider face photo, OTP doorstep delivery, and cancellation refund workflow"
     },
     "/staff_employees/{empEmail}": {
       "schema": { "$ref": "#/entities/StaffEmployee" },
       "description": "Company employees authorized exclusively by CEO to generate rider OTPs, dispatch orders, and verify COD cash deposits"
+    },
+    "/salary_payouts/{payoutId}": {
+      "schema": { "$ref": "#/entities/SalaryPayout" },
+      "description": "Strictly separate company payroll ledger readable only by CEO and the specific employee"
     },
     "/delivery_partners/{riderEmail}": {
       "schema": { "$ref": "#/entities/DeliveryPartner" },
@@ -433,6 +588,22 @@
     "/store_settings/{settingId}": {
       "schema": { "$ref": "#/entities/StorePaymentSettings" },
       "description": "Storewide merchant UPI configuration set by Founder/CEO"
+    },
+    "/category_settings/{categoryId}": {
+      "schema": { "$ref": "#/entities/CategorySetting" },
+      "description": "Category artwork images uploaded by CEO"
+    },
+    "/warehouses/{warehouseId}": {
+      "schema": { "$ref": "#/entities/WarehouseHub" },
+      "description": "Warehouse pickup hub directory accessible to CEO, staff, and active riders"
+    },
+    "/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Suppliers directory strictly restricted to CEO and authorized company employees"
+    },
+    "/supplier_transactions/{txnId}": {
+      "schema": { "$ref": "#/entities/SupplierTransaction" },
+      "description": "Supplier payment & receipt ledger strictly restricted to CEO and authorized company employees"
     }
   }
 }

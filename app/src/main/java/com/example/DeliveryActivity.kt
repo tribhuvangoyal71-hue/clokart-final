@@ -37,6 +37,7 @@ import com.example.data.ClokartRepository
 import com.example.ui.screens.DeliveryPartnerScreen
 import com.example.ui.theme.ClokartTheme
 import com.example.ui.viewmodel.ClokartViewModel
+import com.example.ui.viewmodel.UiState
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -127,8 +128,10 @@ private fun DeliveryAuthenticatedShell(
     val riderAssignedOrdersState by viewModel.riderAssignedOrdersState.collectAsStateWithLifecycle()
     val riderCodSettlements by viewModel.riderCodSettlementsState.collectAsStateWithLifecycle()
     val merchantUpiSettings by viewModel.merchantUpiSettings.collectAsStateWithLifecycle()
+    val warehousesState by viewModel.warehousesState.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
+    val activeWarehouses = (warehousesState as? UiState.Success)?.data ?: emptyList()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(statusBanner) {
@@ -153,6 +156,7 @@ private fun DeliveryAuthenticatedShell(
                 assignedOrdersState = riderAssignedOrdersState,
                 codSettlements = riderCodSettlements,
                 merchantUpiSettings = merchantUpiSettings,
+                warehouses = activeWarehouses,
                 isBusy = isBusy,
                 isStandaloneApp = true,
                 onBackToStore = onSwitchToStore,

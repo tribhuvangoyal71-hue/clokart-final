@@ -890,9 +890,11 @@ test("Mandatory customer phone enforcement, CEO-authorized Employee RBAC (OTP/Di
   await assertFails(outsiderDb.collection("staff_employees").doc(empEmail).set(empPayload));
   await assertSucceeds(ceoDb.collection("staff_employees").doc(empEmail).set(empPayload));
 
-  // Employee can read own employee record, CANNOT list all employees or add another employee
+  // Active employee can read own & team directory; outsider/customer CANNOT read or list employees
   await assertSucceeds(empDb.collection("staff_employees").doc(empEmail).get());
-  await assertFails(empDb.collection("staff_employees").get());
+  await assertSucceeds(empDb.collection("staff_employees").get());
+  await assertFails(outsiderDb.collection("staff_employees").get());
+  await assertFails(aliceDb.collection("staff_employees").get());
 
   // 3. Employee CAN issue 6-digit Rider OTP & invite/approve riders, while outsider CANNOT
   const empOtpHash = "8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92";
@@ -1185,6 +1187,428 @@ test("CEO-Only Secret & Password Vault (/ceo_secret_vault) strictly isolated fro
 
   await assertSucceeds(ceoDb.collection("ceo_secret_vault").doc("system_master").delete());
 });
+
+test("Customer Payment History & Cancellation Refund Lifecycle (/users/{uid}/payment_history & /orders)", async () => {
+  const ceoDb = ceoContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@gmail.com", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@gmail.com", email_verified: true }).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Seed product for order pricing rule check
+  await assertSucceeds(
+    ceoDb.collection("products").doc("prod_1").set(sampleProductPayload(CEO_UID, { stockCount: 15 }))
+  );
+
+  // Alice places valid ONLINE order + atomic payment_history record
+  await assertSucceeds(
+    aliceDb.collection("orders").doc("ord_pay_1").set({
+      ...sampleOrderPayload(ALICE_UID),
+      merchantUpiId: "tribhuvan@okicici",
+      paymentChannel: "UPI App",
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("payment_history").doc("ord_pay_1").set({
+      userId: ALICE_UID,
+      orderId: "ord_pay_1",
+      orderShortId: "PAY_1",
+      title: "Royal Oxford Shirt",
+      paymentMethod: "ONLINE",
+      paymentStatus: "UPI_VERIFY_PENDING",
+      paymentChannel: "UPI App",
+      merchantUpiId: "tribhuvan@okicici",
+      upiTxnRef: "432198765432",
+      paymentRef: "UTR-432198765432",
+      amountInr: 1299.0,
+      orderStatus: "PLACED",
+      cancelReason: "",
+      refundStatus: "NONE",
+      refundAmountInr: 0.0,
+      refundUpiId: "",
+      refundTxnRef: "",
+      refundNote: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Alice CANNOT create a spoofed PAID payment_history record directly without order being PAID
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("payment_history").doc("ord_spoof").set({
+      userId: ALICE_UID,
+      orderId: "ord_spoof",
+      title: "Spoof Item",
+      paymentMethod: "ONLINE",
+      paymentStatus: "PAID",
+      amountInr: 1299.0,
+      orderStatus: "PLACED",
+      refundStatus: "NONE",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Cross-user isolation: Bob CANNOT read Alice's payment_history or delete it
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("payment_history").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("payment_history").doc("ord_pay_1").get());
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).collection("payment_history").doc("ord_pay_1").delete());
+
+  // Alice cancels order and submits Refund UPI ID (cannot self-mark REFUNDED or REFUND_COMPLETED)
+  await assertFails(
+    aliceDb.collection("orders").doc("ord_pay_1").update({
+      status: "CANCELLED",
+      paymentStatus: "REFUNDED",
+      refundStatus: "REFUND_COMPLETED",
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("orders").doc("ord_pay_1").update({
+      status: "CANCELLED",
+      cancelReason: "Ordered wrong size",
+      refundStatus: "REFUND_REQUESTED",
+      refundAmountInr: 1299.0,
+      refundUpiId: "alice.sharma@okaxis",
+      refundNote: "Refund requested to alice.sharma@okaxis",
+      refundRequestedAt: new Date(Date.now() - 700),
+      trackingNote: "Order cancelled • Refund requested to alice.sharma@okaxis",
+      updatedAt: new Date(Date.now() - 700),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("payment_history").doc("ord_pay_1").update({
+      orderStatus: "CANCELLED",
+      cancelReason: "Ordered wrong size",
+      refundStatus: "REFUND_REQUESTED",
+      refundAmountInr: 1299.0,
+      refundUpiId: "alice.sharma@okaxis",
+      refundNote: "Refund requested to alice.sharma@okaxis",
+      updatedAt: new Date(Date.now() - 700),
+    })
+  );
+
+  // Customer CANNOT self-mark payment_history as REFUND_COMPLETED or PAID
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("payment_history").doc("ord_pay_1").update({
+      paymentStatus: "REFUNDED",
+      refundStatus: "REFUND_COMPLETED",
+      updatedAt: new Date(Date.now() - 600),
+    })
+  );
+
+  // CEO completes refund payout with UTR & syncs payment_history + order
+  await assertSucceeds(
+    ceoDb.collection("orders").doc("ord_pay_1").update({
+      paymentStatus: "REFUNDED",
+      refundStatus: "REFUND_COMPLETED",
+      refundAmountInr: 1299.0,
+      refundTxnRef: "REFUTR99887766",
+      refundNote: "Refund ₹1299 sent to alice.sharma@okaxis",
+      refundCompletedAt: new Date(Date.now() - 500),
+      trackingNote: "Cancelled & ₹1299 refunded (UTR: REFUTR99887766)",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(
+    ceoDb.collection("users").doc(ALICE_UID).collection("payment_history").doc("ord_pay_1").update({
+      paymentStatus: "REFUNDED",
+      refundStatus: "REFUND_COMPLETED",
+      refundTxnRef: "REFUTR99887766",
+      refundNote: "Refund ₹1299 sent to alice.sharma@okaxis",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+
+test("Strictly Separate Employee Salary Payouts (/salary_payouts): Customers blocked, Employee reads & confirms ONLY own salary", async () => {
+  const ceoDb = ceoContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@gmail.com", email_verified: true }).firestore();
+  const empAEmail = "rahul.staff@gmail.com";
+  const empBEmail = "neha.staff@gmail.com";
+  const empADb = testEnv.authenticatedContext("emp_a_uid", { email: empAEmail, email_verified: true }).firestore();
+  const empBDb = testEnv.authenticatedContext("emp_b_uid", { email: empBEmail, email_verified: true }).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // CEO creates two active staff employees (with optional UPI ID)
+  await assertSucceeds(
+    ceoDb.collection("staff_employees").doc(empAEmail).set({
+      email: empAEmail,
+      name: "Rahul Verma",
+      phone: "+919811112222",
+      upiId: "rahul.staff@ybl",
+      role: "DISPATCH_MANAGER",
+      active: true,
+      addedBy: CEO_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    ceoDb.collection("staff_employees").doc(empBEmail).set({
+      email: empBEmail,
+      name: "Neha Gupta",
+      phone: "+919833334444",
+      upiId: "neha.staff@okicici",
+      role: "FINANCE_CLERK",
+      active: true,
+      addedBy: CEO_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  const salaryPayload = {
+    employeeEmail: empAEmail,
+    employeeName: "Rahul Verma",
+    employeeRole: "DISPATCH_MANAGER",
+    employeeUpiId: "rahul.staff@ybl",
+    salaryMonth: "December 2026",
+    baseSalaryInr: 18000.0,
+    bonusInr: 2000.0,
+    deductionInr: 500.0,
+    netPaidInr: 19500.0,
+    paymentMode: "UPI_TRANSFER",
+    transactionRef: "SALUTR11223344",
+    status: "PAID",
+    notes: "December salary + attendance bonus",
+    paidByUid: CEO_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Non-CEO cannot create salary payout, and tampered math rejected even for CEO
+  await assertFails(aliceDb.collection("salary_payouts").doc("sal_1").set(salaryPayload));
+  await assertFails(empADb.collection("salary_payouts").doc("sal_1").set({ ...salaryPayload, paidByUid: "emp_a_uid" }));
+  await assertFails(ceoDb.collection("salary_payouts").doc("sal_bad").set({ ...salaryPayload, netPaidInr: 25000.0 }));
+
+  // CEO creates valid salary payout for Rahul
+  await assertSucceeds(ceoDb.collection("salary_payouts").doc("sal_1").set(salaryPayload));
+
+  // CEO can list all; Customer CANNOT read/list any salary payout
+  await assertSucceeds(ceoDb.collection("salary_payouts").get());
+  await assertFails(aliceDb.collection("salary_payouts").get());
+  await assertFails(aliceDb.collection("salary_payouts").doc("sal_1").get());
+
+  // Employee B CANNOT read Rahul's salary payout or list unfiltered salary_payouts
+  await assertFails(empBDb.collection("salary_payouts").doc("sal_1").get());
+  await assertFails(empBDb.collection("salary_payouts").get());
+
+  // Employee A (Rahul) CAN query own salary payouts and confirm receipt
+  await assertSucceeds(
+    empADb.collection("salary_payouts").where("employeeEmail", "==", empAEmail).get()
+  );
+  await assertSucceeds(
+    empADb.collection("salary_payouts").doc("sal_1").update({
+      status: "CONFIRMED_BY_EMPLOYEE",
+      employeeConfirmedAt: new Date(Date.now() - 500),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Nobody can delete salary payout ledger records
+  await assertFails(ceoDb.collection("salary_payouts").doc("sal_1").delete());
+});
+
+test("Multi-angle product galleryImages, category pictures, warehouses, suppliers & staff customer directory isolation", async () => {
+  const ceoDb = ceoContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@gmail.com", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@gmail.com", email_verified: true }).firestore();
+  const empEmail = "ops.lead@gmail.com";
+  const empUid = "emp_ops_lead_1";
+  const empDb = testEnv.authenticatedContext(empUid, { email: empEmail, email_verified: true }).firestore();
+  const riderEmail = "biker.raju@gmail.com";
+  const riderDb = testEnv.authenticatedContext("rider_raju_1", { email: riderEmail, email_verified: true }).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Seed employee (with photoBase64 + monthlySalaryInr) and active rider
+  await assertSucceeds(
+    ceoDb.collection("staff_employees").doc(empEmail).set({
+      email: empEmail,
+      name: "Ankit Sharma",
+      phone: "+919822223333",
+      upiId: "ankit@ybl",
+      photoBase64: "SGVsbG9FbXBsb3llZVBob3Rv",
+      monthlySalaryInr: 22000.0,
+      departmentNote: "Warehouse & Dispatch",
+      role: "DISPATCH_MANAGER",
+      active: true,
+      addedBy: CEO_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    ceoDb.collection("delivery_partners").doc(riderEmail).set({
+      email: riderEmail,
+      name: "Raju Biker",
+      phone: "+919844445555",
+      vehicle: "Bike • Jaipur",
+      active: true,
+      addedBy: CEO_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 1. Multi-angle product galleryImages (<= 4) & Category Pictures (/category_settings)
+  await assertSucceeds(
+    ceoDb.collection("products").doc("prod_gallery").set(
+      sampleProductPayload(CEO_UID, {
+        galleryImages: ["imgAngle1==", "imgAngle2==", "imgAngle3=="],
+      })
+    )
+  );
+  await assertFails(
+    ceoDb.collection("products").doc("prod_gallery_bad").set(
+      sampleProductPayload(CEO_UID, {
+        galleryImages: ["1", "2", "3", "4", "5"],
+      })
+    )
+  );
+  await assertSucceeds(
+    ceoDb.collection("category_settings").doc("clothes").set({
+      categoryId: "clothes",
+      imageBase64: "Q2F0ZWdvcnlJbWFnZUJhc2U2NA==",
+      bannerNote: "Fresh Ethnic & Daily Collection",
+      updatedBy: CEO_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("category_settings").get());
+  await assertFails(
+    aliceDb.collection("category_settings").doc("clothes").update({
+      bannerNote: "Hacked",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // 2. Staff can read customer directory; customer B STILL cannot read customer A!
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      fullName: "Alice Sharma",
+      email: "alice@gmail.com",
+      phone: "+919876543210",
+      addressLine: "42 MG Road",
+      city: "Bengaluru",
+      state: "Karnataka",
+      pincode: "560001",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(empDb.collection("users").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("users").get());
+
+  // 3. Employee can read staff directory, but customers cannot; expense receipt entry allowed
+  await assertSucceeds(empDb.collection("staff_employees").get());
+  await assertFails(aliceDb.collection("staff_employees").get());
+  await assertSucceeds(
+    ceoDb.collection("salary_payouts").doc("exp_1").set({
+      employeeEmail: empEmail,
+      employeeName: "Ankit Sharma",
+      employeeRole: "DISPATCH_MANAGER",
+      employeeUpiId: "ankit@ybl",
+      entryType: "EXPENSE_RECEIPT",
+      salaryMonth: "December 2026",
+      baseSalaryInr: 0.0,
+      bonusInr: 1200.0,
+      deductionInr: 0.0,
+      netPaidInr: 1200.0,
+      paymentMode: "UPI_TRANSFER",
+      transactionRef: "EXP112233",
+      status: "PAID",
+      notes: "Fuel & packaging reimbursement",
+      paidByUid: CEO_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 4. Warehouses: CEO/Staff write, Staff & Active Rider read, Customer DENIED
+  await assertSucceeds(
+    empDb.collection("warehouses").doc("wh_main").set({
+      name: "Trivokart Main Hub",
+      managerName: "Ankit Sharma",
+      phone: "+919822223333",
+      addressLine: "Plot 18, Sitapura Industrial Area",
+      city: "Jaipur",
+      state: "Rajasthan",
+      pincode: "302022",
+      mapQuery: "Plot 18 Sitapura Jaipur",
+      openingHours: "8 AM - 9 PM",
+      primary: true,
+      active: true,
+      updatedBy: empUid,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(riderDb.collection("warehouses").get());
+  await assertFails(aliceDb.collection("warehouses").get());
+  await assertFails(
+    riderDb.collection("warehouses").doc("wh_rider").set({
+      name: "Fake Hub",
+      phone: "+919800000000",
+      addressLine: "Unknown Street",
+      city: "Jaipur",
+      pincode: "302001",
+      primary: false,
+      active: true,
+      updatedBy: "rider_raju_1",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 5. Suppliers & Supplier Transactions: Strictly CEO + Active Staff ONLY (Customer & Rider DENIED)
+  await assertSucceeds(
+    empDb.collection("suppliers").doc("sup_1").set({
+      name: "Mahavir Textile Mills",
+      contactPerson: "Suresh Jain",
+      phone: "+919855556666",
+      email: "sales@mahavirmills.in",
+      upiId: "mahavir@icici",
+      gstNumber: "08ABCDE1234F1Z5",
+      address: "Johari Bazar, Jaipur",
+      categoryNote: "Shirts & Sarees",
+      active: true,
+      createdBy: empUid,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    empDb.collection("suppliers").doc("sup_1").update({
+      categoryNote: "Shirts, Sarees & Innerwear",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertSucceeds(
+    ceoDb.collection("supplier_transactions").doc("stxn_1").set({
+      supplierId: "sup_1",
+      supplierName: "Mahavir Textile Mills",
+      txnType: "PAYMENT_SENT",
+      amountInr: 45000.0,
+      paymentMode: "UPI_TRANSFER",
+      referenceNo: "SUPUTR778899",
+      notes: "Paid for 60 shirts stock lot",
+      recordedByUid: CEO_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(empDb.collection("suppliers").get());
+  await assertSucceeds(empDb.collection("supplier_transactions").get());
+  await assertFails(aliceDb.collection("suppliers").get());
+  await assertFails(aliceDb.collection("supplier_transactions").get());
+  await assertFails(riderDb.collection("suppliers").get());
+  await assertFails(riderDb.collection("supplier_transactions").get());
+});
+
+
 
 
 

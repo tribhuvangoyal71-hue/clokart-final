@@ -79,6 +79,31 @@ enum class PaymentMethod(val label: String, val subtitle: String) {
     }
 }
 
+enum class RefundStatus(val label: String) {
+    NONE("No Refund"),
+    NOT_REQUIRED("COD - No Refund Needed"),
+    REFUND_REQUESTED("Refund Requested"),
+    REFUND_PROCESSING("Refund Processing"),
+    REFUND_COMPLETED("Refunded to UPI"),
+    REFUND_DECLINED("Refund Declined");
+
+    companion object {
+        fun fromRaw(raw: String): RefundStatus =
+            entries.firstOrNull { it.name == raw } ?: NONE
+    }
+}
+
+enum class SalaryPaymentMode(val label: String) {
+    UPI_TRANSFER("UPI Transfer"),
+    BANK_TRANSFER("Bank Transfer / IMPS"),
+    CASH_IN_HAND("Cash at Office");
+
+    companion object {
+        fun fromRaw(raw: String): SalaryPaymentMode =
+            entries.firstOrNull { it.name == raw } ?: UPI_TRANSFER
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class StorePaymentSettings(
@@ -128,10 +153,17 @@ data class Product(
     val featured: Boolean = false,
     val imageKey: String = "",
     val imageBase64: String = "",
+    val galleryImages: List<String> = emptyList(),
     val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun allImages(): List<String> =
+        (listOf(imageBase64) + galleryImages)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -219,6 +251,8 @@ data class Order(
     val paymentStatus: String = "PENDING_COD",
     val paymentRef: String = "",
     val upiTxnRef: String = "",
+    val merchantUpiId: String = "",
+    val paymentChannel: String = "",
     val subtotalInr: Double = 0.0,
     val deliveryFeeInr: Double = 0.0,
     val discountInr: Double = 0.0,
@@ -227,6 +261,14 @@ data class Order(
     val status: String = OrderStatus.PLACED.name,
     val returnType: String = "",
     val returnReason: String = "",
+    val cancelReason: String = "",
+    val refundStatus: String = "",
+    val refundAmountInr: Double = 0.0,
+    val refundUpiId: String = "",
+    val refundTxnRef: String = "",
+    val refundNote: String = "",
+    val refundRequestedAt: Timestamp? = null,
+    val refundCompletedAt: Timestamp? = null,
     val trackingNote: String = "",
     val courierPartner: String = "",
     val awbNumber: String = "",
@@ -245,6 +287,32 @@ data class Order(
     val codSettlementRef: String = "",
     val codVerifiedBy: String = "",
     val items: List<OrderLineItem> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CustomerPaymentRecord(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val orderId: String = "",
+    val orderShortId: String = "",
+    val title: String = "",
+    val paymentMethod: String = PaymentMethod.COD.name,
+    val paymentStatus: String = "PENDING_COD",
+    val paymentChannel: String = "",
+    val merchantUpiId: String = "",
+    val upiTxnRef: String = "",
+    val paymentRef: String = "",
+    val amountInr: Double = 0.0,
+    val orderStatus: String = OrderStatus.PLACED.name,
+    val cancelReason: String = "",
+    val refundStatus: String = RefundStatus.NONE.name,
+    val refundAmountInr: Double = 0.0,
+    val refundUpiId: String = "",
+    val refundTxnRef: String = "",
+    val refundNote: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -274,9 +342,148 @@ data class StaffEmployee(
     val email: String = "",
     val name: String = "",
     val phone: String = "",
+    val upiId: String = "",
+    val photoBase64: String = "",
+    val monthlySalaryInr: Double = 0.0,
+    val departmentNote: String = "",
     val role: String = StaffRole.DISPATCH_MANAGER.name,
     val active: Boolean = true,
     val addedBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+enum class SalaryEntryType(val label: String) {
+    SALARY("Monthly Salary"),
+    BONUS("Performance Bonus"),
+    ADVANCE("Salary Advance"),
+    EXPENSE_RECEIPT("Expense / Receipt Reimb."),
+    DEDUCTION("Adjustment / Deduction");
+
+    companion object {
+        fun fromRaw(raw: String): SalaryEntryType =
+            entries.firstOrNull { it.name == raw } ?: SALARY
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SalaryPayout(
+    @DocumentId val id: String = "",
+    val employeeEmail: String = "",
+    val employeeName: String = "",
+    val employeeRole: String = StaffRole.DISPATCH_MANAGER.name,
+    val employeeUpiId: String = "",
+    val entryType: String = SalaryEntryType.SALARY.name,
+    val salaryMonth: String = "",
+    val baseSalaryInr: Double = 0.0,
+    val bonusInr: Double = 0.0,
+    val deductionInr: Double = 0.0,
+    val netPaidInr: Double = 0.0,
+    val paymentMode: String = SalaryPaymentMode.UPI_TRANSFER.name,
+    val transactionRef: String = "",
+    val status: String = "PAID", // PAID, CONFIRMED_BY_EMPLOYEE
+    val notes: String = "",
+    val paidByUid: String = "",
+    val employeeConfirmedAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CategorySetting(
+    @DocumentId val id: String = "",
+    val categoryId: String = "",
+    val imageBase64: String = "",
+    val bannerNote: String = "",
+    val updatedBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class WarehouseHub(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val managerName: String = "",
+    val phone: String = "",
+    val addressLine: String = "",
+    val city: String = "",
+    val state: String = "",
+    val pincode: String = "",
+    val mapQuery: String = "",
+    val openingHours: String = "9 AM - 9 PM",
+    val primary: Boolean = false,
+    val active: Boolean = true,
+    val updatedBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun formattedAddress(): String {
+        val parts = listOf(addressLine, city, state).filter { it.isNotBlank() }
+        val base = parts.joinToString(", ")
+        return if (pincode.isNotBlank()) "$base - $pincode" else base
+    }
+
+    fun resolvedMapQuery(): String =
+        mapQuery.trim().ifBlank { "${name.trim()}, ${formattedAddress()}".trim(' ', ',') }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class Supplier(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val contactPerson: String = "",
+    val phone: String = "",
+    val email: String = "",
+    val upiId: String = "",
+    val gstNumber: String = "",
+    val address: String = "",
+    val categoryNote: String = "",
+    val active: Boolean = true,
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+enum class SupplierTransactionType(val label: String) {
+    PURCHASE_BILL("Purchase Bill / Stock In"),
+    PAYMENT_SENT("Payment Sent to Supplier"),
+    RECEIPT_RECEIVED("Receipt / Credit Received");
+
+    companion object {
+        fun fromRaw(raw: String): SupplierTransactionType =
+            entries.firstOrNull { it.name == raw } ?: PAYMENT_SENT
+    }
+}
+
+enum class SupplierPaymentMode(val label: String) {
+    UPI_TRANSFER("UPI Transfer"),
+    BANK_TRANSFER("Bank / NEFT / IMPS"),
+    CASH_IN_HAND("Cash Handover"),
+    CREDIT_BILL("Credit Invoice");
+
+    companion object {
+        fun fromRaw(raw: String): SupplierPaymentMode =
+            entries.firstOrNull { it.name == raw } ?: UPI_TRANSFER
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SupplierTransaction(
+    @DocumentId val id: String = "",
+    val supplierId: String = "",
+    val supplierName: String = "",
+    val txnType: String = SupplierTransactionType.PAYMENT_SENT.name,
+    val amountInr: Double = 0.0,
+    val paymentMode: String = SupplierPaymentMode.UPI_TRANSFER.name,
+    val referenceNo: String = "",
+    val notes: String = "",
+    val recordedByUid: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

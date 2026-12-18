@@ -5,12 +5,14 @@ import com.example.R
 import com.example.model.AdminActivityLog
 import com.example.model.AdminSecurityConfig
 import com.example.model.CartItem
+import com.example.model.CategorySetting
 import com.example.model.CeoSecretEntry
 import com.example.model.ClokartCatalog
 import com.example.model.ClokartCourierCatalog
 import com.example.model.ClokartPromotions
 import com.example.model.CodPaymentMode
 import com.example.model.CodSettlement
+import com.example.model.CustomerPaymentRecord
 import com.example.model.DeliveryActivationOtp
 import com.example.model.DeliveryPartner
 import com.example.model.DeliveryPartnerRequest
@@ -22,11 +24,20 @@ import com.example.model.OrderReturnType
 import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
 import com.example.model.Product
+import com.example.model.RefundStatus
+import com.example.model.SalaryEntryType
+import com.example.model.SalaryPaymentMode
+import com.example.model.SalaryPayout
 import com.example.model.StaffEmployee
 import com.example.model.StaffRole
 import com.example.model.StorePaymentSettings
+import com.example.model.Supplier
+import com.example.model.SupplierPaymentMode
+import com.example.model.SupplierTransaction
+import com.example.model.SupplierTransactionType
 import com.example.model.UserProfile
 import com.example.model.VaultEntryCategory
+import com.example.model.WarehouseHub
 import com.example.security.AdminSecurityHelper
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
@@ -109,6 +120,11 @@ class ClokartRepository(
             require(product.stockCount in 0..1_000_000) { "Stock count must be 0 or more." }
 
             val safeImageBase64 = product.imageBase64.take(240_000)
+            val safeGallery = product.galleryImages
+                .map { it.trim().take(140_000) }
+                .filter { it.isNotBlank() && it != safeImageBase64 }
+                .distinct()
+                .take(4)
 
             if (isCreate) {
                 val docRef = db.collection("products").document()
@@ -126,6 +142,7 @@ class ClokartRepository(
                     "active" to product.active,
                     "featured" to product.featured,
                     "imageKey" to product.imageKey.ifBlank { product.categoryId },
+                    "galleryImages" to safeGallery,
                     "createdBy" to uid,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -151,6 +168,7 @@ class ClokartRepository(
                     "featured" to product.featured,
                     "imageKey" to product.imageKey.ifBlank { product.categoryId },
                     "imageBase64" to safeImageBase64,
+                    "galleryImages" to safeGallery,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 docRef.update(updatePayload).await()
@@ -581,6 +599,18 @@ class ClokartRepository(
                     )
                 }
 
+                val orderTrackingNote = if (isOnline) {
+                    "Order placed! UPI payment reference ($finalUpiRef) queued for verification."
+                } else {
+                    "Order placed! Waiting for Trivokart warehouse packing."
+                }.take(250)
+                val cleanMerchantUpi = order.merchantUpiId.trim()
+                    .takeIf { StorePaymentSettings.upiIdRegex.matches(it) }
+                    .orEmpty()
+                val cleanChannel = order.paymentChannel.trim()
+                    .ifBlank { if (isOnline) "UPI App" else "Cash on Delivery" }
+                    .take(40)
+
                 // 6. Create the order document
                 val payload = mutableMapOf<String, Any>(
                     "userId" to uid,
@@ -590,27 +620,57 @@ class ClokartRepository(
                     "paymentMethod" to order.paymentMethod,
                     "paymentStatus" to serverPaymentStatus,
                     "paymentRef" to finalPaymentRef,
+                    "paymentChannel" to cleanChannel,
                     "subtotalInr" to pricing.subtotalInr,
                     "deliveryFeeInr" to pricing.deliveryFeeInr,
                     "discountInr" to pricing.discountInr,
                     "couponCode" to pricing.appliedCouponCode,
                     "totalInr" to pricing.totalInr,
                     "status" to OrderStatus.PLACED.name,
-                    "trackingNote" to if (isOnline) {
-                        "Order placed! UPI payment reference ($finalUpiRef) queued for verification."
-                    } else {
-                        "Order placed! Waiting for Trivokart warehouse packing."
-                    }.take(250),
+                    "trackingNote" to orderTrackingNote,
                     "items" to authoritativeItems.map { it.toMap() },
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 if (isOnline) {
                     payload["upiTxnRef"] = finalUpiRef
+                    if (cleanMerchantUpi.isNotBlank()) {
+                        payload["merchantUpiId"] = cleanMerchantUpi
+                    }
                 }
                 transaction.set(orderRef, payload)
 
-                // 7. Clear checked-out cart items atomically
+                // 7. Create customer payment history ledger doc atomically (strictly customer-scoped)
+                val itemSummaryTitle = buildPaymentSummaryTitle(authoritativeItems)
+                val paymentDocRef = db.collection("users")
+                    .document(uid)
+                    .collection("payment_history")
+                    .document(orderRef.id)
+                val paymentPayload = mutableMapOf<String, Any>(
+                    "userId" to uid,
+                    "orderId" to orderRef.id,
+                    "orderShortId" to orderRef.id.takeLast(6).uppercase(),
+                    "title" to itemSummaryTitle,
+                    "paymentMethod" to order.paymentMethod,
+                    "paymentStatus" to serverPaymentStatus,
+                    "paymentChannel" to cleanChannel,
+                    "merchantUpiId" to cleanMerchantUpi,
+                    "upiTxnRef" to finalUpiRef,
+                    "paymentRef" to finalPaymentRef,
+                    "amountInr" to pricing.totalInr,
+                    "orderStatus" to OrderStatus.PLACED.name,
+                    "cancelReason" to "",
+                    "refundStatus" to RefundStatus.NONE.name,
+                    "refundAmountInr" to 0.0,
+                    "refundUpiId" to "",
+                    "refundTxnRef" to "",
+                    "refundNote" to "",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                transaction.set(paymentDocRef, paymentPayload)
+
+                // 8. Clear checked-out cart items atomically
                 cartItemIds.distinct().forEach { cartId ->
                     val cartDoc = db.collection("users").document(uid).collection("cart").document(cartId)
                     transaction.delete(cartDoc)
@@ -624,6 +684,118 @@ class ClokartRepository(
             handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
         }
+    }
+
+    private fun buildPaymentSummaryTitle(items: List<OrderLineItem>): String {
+        val firstName = items.firstOrNull()?.productName?.trim().orEmpty().ifBlank { "Trivokart Order" }
+        val extraCount = (items.size - 1).coerceAtLeast(0)
+        return if (extraCount > 0) {
+            "$firstName + $extraCount more".take(160)
+        } else {
+            firstName.take(160)
+        }
+    }
+
+    fun observeCustomerPaymentHistory(userId: String): Flow<List<CustomerPaymentRecord>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Cross-user payment history read refused" }
+        val path = "users/$userId/payment_history"
+        emitAll(
+            db.collection("users").document(userId).collection("payment_history")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CustomerPaymentRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun syncOrderPaymentStatusForAdmin(
+        order: Order,
+        newPaymentStatus: String,
+        trackingNote: String
+    ): Result<Unit> {
+        val path = "orders/${order.id}"
+        return try {
+            requireUserId()
+            val payRef = if (order.userId.isNotBlank()) {
+                db.collection("users").document(order.userId).collection("payment_history").document(order.id)
+            } else null
+            val payExists = payRef?.get()?.await()?.exists() == true
+            val batch = db.batch()
+            batch.update(
+                db.collection("orders").document(order.id),
+                mapOf(
+                    "paymentStatus" to newPaymentStatus,
+                    "trackingNote" to trackingNote.trim().take(250),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            if (payRef != null) {
+                if (payExists) {
+                    batch.update(
+                        payRef,
+                        mapOf(
+                            "paymentStatus" to newPaymentStatus,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    batch.set(
+                        payRef,
+                        buildPaymentHistoryFallbackPayload(
+                            order = order.copy(paymentStatus = newPaymentStatus),
+                            refundStatusOverride = order.refundStatus.ifBlank { RefundStatus.NONE.name }
+                        )
+                    )
+                }
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    private fun buildPaymentHistoryFallbackPayload(
+        order: Order,
+        refundStatusOverride: String? = null
+    ): Map<String, Any> {
+        val effectiveRefundStatus = (refundStatusOverride ?: order.refundStatus)
+            .ifBlank { RefundStatus.NONE.name }
+        return mapOf(
+            "userId" to order.userId,
+            "orderId" to order.id,
+            "orderShortId" to order.id.takeLast(6).uppercase(),
+            "title" to buildPaymentSummaryTitle(order.items),
+            "paymentMethod" to order.paymentMethod,
+            "paymentStatus" to order.paymentStatus,
+            "paymentChannel" to order.paymentChannel.ifBlank {
+                if (order.paymentMethod == PaymentMethod.ONLINE.name) "UPI App" else "Cash on Delivery"
+            }.take(40),
+            "merchantUpiId" to order.merchantUpiId.take(100),
+            "upiTxnRef" to order.upiTxnRef.take(80),
+            "paymentRef" to order.paymentRef.take(80),
+            "amountInr" to order.totalInr.coerceAtLeast(1.0),
+            "orderStatus" to order.status,
+            "cancelReason" to order.cancelReason.take(300),
+            "refundStatus" to effectiveRefundStatus,
+            "refundAmountInr" to order.refundAmountInr.coerceAtLeast(0.0),
+            "refundUpiId" to order.refundUpiId.take(100),
+            "refundTxnRef" to order.refundTxnRef.take(80),
+            "refundNote" to order.refundNote.take(250),
+            "createdAt" to (order.createdAt ?: FieldValue.serverTimestamp()),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
     }
 
     suspend fun updateOrderStatus(
@@ -1536,17 +1708,293 @@ class ClokartRepository(
         }
     }
 
-    suspend fun cancelCustomerOrder(orderId: String): Result<Unit> {
-        val path = "orders/$orderId"
+    suspend fun cancelCustomerOrder(
+        order: Order,
+        cancelReason: String = "Cancelled by customer",
+        refundUpiId: String = ""
+    ): Result<Unit> {
+        val path = "orders/${order.id}"
         return try {
-            requireUserId()
-            db.collection("orders").document(orderId).update(
+            val uid = requireUserId()
+            check(uid == order.userId) { "Cross-user cancellation refused." }
+            require(order.status in listOf(OrderStatus.PLACED.name, OrderStatus.PACKING.name)) {
+                "Order cannot be cancelled after shipping."
+            }
+            val cleanReason = cancelReason.trim().ifBlank { "Cancelled by customer" }.take(300)
+            val isOnline = order.paymentMethod == PaymentMethod.ONLINE.name
+            val cleanRefundUpi = refundUpiId.trim()
+            if (isOnline && cleanRefundUpi.isNotEmpty()) {
+                require(StorePaymentSettings.upiIdRegex.matches(cleanRefundUpi)) {
+                    "Enter a valid Refund UPI ID (e.g. name@okaxis) or leave blank to add later."
+                }
+            }
+            val hasRefundRequest = isOnline && cleanRefundUpi.isNotEmpty()
+            val nextRefundStatus = if (hasRefundRequest) {
+                RefundStatus.REFUND_REQUESTED.name
+            } else {
+                RefundStatus.NOT_REQUIRED.name
+            }
+            val nextRefundAmount = if (hasRefundRequest) order.totalInr else 0.0
+            val refundNote = when {
+                hasRefundRequest -> "Refund of ₹${order.totalInr.toInt()} requested to $cleanRefundUpi"
+                isOnline -> "Cancelled — submit your UPI ID anytime to claim ₹${order.totalInr.toInt()} refund."
+                else -> "COD order cancelled — no refund needed."
+            }.take(250)
+            val trackingNote = when {
+                hasRefundRequest -> "Order cancelled ($cleanReason) • Refund requested to $cleanRefundUpi"
+                isOnline -> "Order cancelled ($cleanReason) • Tap 'Request Refund' to receive ₹${order.totalInr.toInt()}"
+                else -> "Order cancelled by customer ($cleanReason)"
+            }.take(250)
+
+            val payRef = db.collection("users").document(uid).collection("payment_history").document(order.id)
+            val payExists = payRef.get().await().exists()
+
+            val batch = db.batch()
+            val orderUpdates = mutableMapOf<String, Any>(
+                "status" to OrderStatus.CANCELLED.name,
+                "cancelReason" to cleanReason,
+                "refundStatus" to nextRefundStatus,
+                "refundAmountInr" to nextRefundAmount,
+                "refundUpiId" to if (hasRefundRequest) cleanRefundUpi else "",
+                "refundNote" to refundNote,
+                "trackingNote" to trackingNote,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (hasRefundRequest) {
+                orderUpdates["refundRequestedAt"] = FieldValue.serverTimestamp()
+            }
+            batch.update(db.collection("orders").document(order.id), orderUpdates)
+
+            if (payExists) {
+                batch.update(
+                    payRef,
+                    mapOf(
+                        "orderStatus" to OrderStatus.CANCELLED.name,
+                        "cancelReason" to cleanReason,
+                        "refundStatus" to nextRefundStatus,
+                        "refundAmountInr" to nextRefundAmount,
+                        "refundUpiId" to if (hasRefundRequest) cleanRefundUpi else "",
+                        "refundNote" to refundNote,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                batch.set(
+                    payRef,
+                    buildPaymentHistoryFallbackPayload(
+                        order = order.copy(
+                            status = OrderStatus.CANCELLED.name,
+                            cancelReason = cleanReason,
+                            refundStatus = nextRefundStatus,
+                            refundAmountInr = nextRefundAmount,
+                            refundUpiId = if (hasRefundRequest) cleanRefundUpi else "",
+                            refundNote = refundNote
+                        ),
+                        refundStatusOverride = nextRefundStatus
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitPostCancellationRefundRequest(
+        order: Order,
+        refundUpiId: String,
+        note: String = ""
+    ): Result<Unit> {
+        val path = "orders/${order.id}"
+        return try {
+            val uid = requireUserId()
+            check(uid == order.userId) { "Cross-user refund claim refused." }
+            require(order.status == OrderStatus.CANCELLED.name) {
+                "Refund requests after cancellation apply only to cancelled orders."
+            }
+            require(order.paymentMethod == PaymentMethod.ONLINE.name) {
+                "Only online UPI orders are eligible for UPI refunds."
+            }
+            val cleanUpi = refundUpiId.trim()
+            require(StorePaymentSettings.upiIdRegex.matches(cleanUpi)) {
+                "Enter a valid UPI ID (e.g. yourname@okicici or mobile@ybl)."
+            }
+            val refundNote = note.trim().ifBlank {
+                "Refund of ₹${order.totalInr.toInt()} requested to $cleanUpi"
+            }.take(250)
+            val trackingNote = "Refund requested (₹${order.totalInr.toInt()}) to $cleanUpi • Pending CEO payout".take(250)
+
+            val payRef = db.collection("users").document(uid).collection("payment_history").document(order.id)
+            val payExists = payRef.get().await().exists()
+
+            val batch = db.batch()
+            batch.update(
+                db.collection("orders").document(order.id),
                 mapOf(
-                    "status" to OrderStatus.CANCELLED.name,
-                    "trackingNote" to "Cancelled by customer before packing",
+                    "refundStatus" to RefundStatus.REFUND_REQUESTED.name,
+                    "refundAmountInr" to order.totalInr,
+                    "refundUpiId" to cleanUpi,
+                    "refundNote" to refundNote,
+                    "refundRequestedAt" to FieldValue.serverTimestamp(),
+                    "trackingNote" to trackingNote,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+            )
+            if (payExists) {
+                batch.update(
+                    payRef,
+                    mapOf(
+                        "orderStatus" to OrderStatus.CANCELLED.name,
+                        "refundStatus" to RefundStatus.REFUND_REQUESTED.name,
+                        "refundAmountInr" to order.totalInr,
+                        "refundUpiId" to cleanUpi,
+                        "refundNote" to refundNote,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                batch.set(
+                    payRef,
+                    buildPaymentHistoryFallbackPayload(
+                        order = order.copy(
+                            refundStatus = RefundStatus.REFUND_REQUESTED.name,
+                            refundAmountInr = order.totalInr,
+                            refundUpiId = cleanUpi,
+                            refundNote = refundNote
+                        ),
+                        refundStatusOverride = RefundStatus.REFUND_REQUESTED.name
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun adminProcessOrderRefund(
+        order: Order,
+        targetRefundStatus: RefundStatus,
+        refundAmountInr: Double,
+        refundTxnRef: String,
+        refundNote: String,
+        alsoRestock: Boolean
+    ): Result<Unit> {
+        val path = "orders/${order.id}"
+        return try {
+            requireUserId()
+            require(order.status == OrderStatus.CANCELLED.name || order.status.startsWith("RETURN_")) {
+                "Order must be cancelled or returned before issuing refund."
+            }
+            val safeAmount = refundAmountInr.coerceIn(0.0, order.totalInr.coerceAtLeast(1.0))
+            val cleanRef = refundTxnRef.trim().take(80)
+            if (targetRefundStatus == RefundStatus.REFUND_COMPLETED) {
+                require(cleanRef.length >= 4) {
+                    "Enter the refund UPI UTR / Bank reference (min 4 characters)."
+                }
+                require(safeAmount > 0.0) { "Refund amount must be greater than ₹0." }
+            }
+            val cleanNote = refundNote.trim().ifBlank {
+                when (targetRefundStatus) {
+                    RefundStatus.REFUND_PROCESSING -> "CEO verified claim • Sending ₹${safeAmount.toInt()} to ${order.refundUpiId.ifBlank { "customer UPI" }}"
+                    RefundStatus.REFUND_COMPLETED -> "₹${safeAmount.toInt()} refunded via UTR $cleanRef"
+                    RefundStatus.REFUND_DECLINED -> "Refund declined — UPI payment could not be verified or COD order"
+                    else -> "Refund updated"
+                }
+            }.take(250)
+            val trackingNote = when (targetRefundStatus) {
+                RefundStatus.REFUND_PROCESSING -> "Refund of ₹${safeAmount.toInt()} in progress${if (alsoRestock) " & stock restored" else ""}"
+                RefundStatus.REFUND_COMPLETED -> "Cancelled & ₹${safeAmount.toInt()} refunded (UTR: $cleanRef)"
+                RefundStatus.REFUND_DECLINED -> "Refund declined • $cleanNote"
+                else -> order.trackingNote
+            }.take(250)
+
+            val payRef = if (order.userId.isNotBlank()) {
+                db.collection("users").document(order.userId).collection("payment_history").document(order.id)
+            } else null
+            val payExists = payRef?.get()?.await()?.exists() == true
+
+            val qtyByProductId = if (alsoRestock) {
+                order.items.filter { it.productId.isNotBlank() && it.quantity > 0L }
+                    .groupBy { it.productId }
+                    .mapValues { (_, items) -> items.sumOf { it.quantity } }
+            } else emptyMap()
+
+            db.runTransaction { transaction ->
+                val productSnaps = qtyByProductId.keys.map { prodId ->
+                    val ref = db.collection("products").document(prodId)
+                    Triple(prodId, ref, transaction.get(ref))
+                }
+                productSnaps.forEach { (prodId, ref, snap) ->
+                    if (snap.exists()) {
+                        val current = snap.getLong("stockCount") ?: 0L
+                        val addQty = qtyByProductId[prodId] ?: 0L
+                        transaction.update(
+                            ref,
+                            mapOf(
+                                "stockCount" to (current + addQty).coerceAtMost(1_000_000L),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+
+                val orderUpdates = mutableMapOf<String, Any>(
+                    "refundStatus" to targetRefundStatus.name,
+                    "refundAmountInr" to safeAmount,
+                    "refundTxnRef" to cleanRef,
+                    "refundNote" to cleanNote,
+                    "trackingNote" to trackingNote,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                val nextPayStatus = if (targetRefundStatus == RefundStatus.REFUND_COMPLETED) {
+                    orderUpdates["paymentStatus"] = "REFUNDED"
+                    orderUpdates["refundCompletedAt"] = FieldValue.serverTimestamp()
+                    "REFUNDED"
+                } else {
+                    order.paymentStatus
+                }
+                transaction.update(db.collection("orders").document(order.id), orderUpdates)
+
+                if (payRef != null) {
+                    if (payExists) {
+                        transaction.update(
+                            payRef,
+                            mapOf(
+                                "paymentStatus" to nextPayStatus,
+                                "orderStatus" to order.status,
+                                "refundStatus" to targetRefundStatus.name,
+                                "refundAmountInr" to safeAmount,
+                                "refundTxnRef" to cleanRef,
+                                "refundNote" to cleanNote,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    } else {
+                        transaction.set(
+                            payRef,
+                            buildPaymentHistoryFallbackPayload(
+                                order = order.copy(
+                                    paymentStatus = nextPayStatus,
+                                    refundStatus = targetRefundStatus.name,
+                                    refundAmountInr = safeAmount,
+                                    refundTxnRef = cleanRef,
+                                    refundNote = cleanNote
+                                ),
+                                refundStatusOverride = targetRefundStatus.name
+                            )
+                        )
+                    }
+                }
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2219,7 +2667,11 @@ class ClokartRepository(
         email: String,
         phone: String,
         role: StaffRole,
-        active: Boolean = true
+        active: Boolean = true,
+        upiId: String = "",
+        photoBase64: String = "",
+        monthlySalaryInr: Double = 0.0,
+        departmentNote: String = ""
     ): Result<Unit> {
         val cleanEmail = email.trim().lowercase()
         val path = "staff_employees/$cleanEmail"
@@ -2237,25 +2689,44 @@ class ClokartRepository(
             require(cleanPhone.length >= 8 && cleanPhone.count { it.isDigit() } >= 10) {
                 "Enter a valid 10-digit employee mobile number."
             }
+            val cleanUpi = upiId.trim()
+            if (cleanUpi.isNotEmpty()) {
+                require(StorePaymentSettings.upiIdRegex.matches(cleanUpi)) {
+                    "Enter a valid employee UPI ID (e.g. name@ybl) or leave blank."
+                }
+            }
+            val safePhoto = photoBase64.trim().take(180_000)
+            val safeMonthlySalary = monthlySalaryInr.coerceIn(0.0, 10_000_000.0)
+            val safeDeptNote = departmentNote.trim().take(160)
+
             val docRef = db.collection("staff_employees").document(cleanEmail)
             val existing = docRef.get().await()
             if (existing.exists()) {
-                docRef.update(
-                    mapOf(
-                        "name" to cleanName,
-                        "phone" to cleanPhone,
-                        "role" to role.name,
-                        "active" to active,
-                        "addedBy" to uid,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val updates = mutableMapOf<String, Any>(
+                    "name" to cleanName,
+                    "phone" to cleanPhone,
+                    "upiId" to cleanUpi,
+                    "monthlySalaryInr" to safeMonthlySalary,
+                    "departmentNote" to safeDeptNote,
+                    "role" to role.name,
+                    "active" to active,
+                    "addedBy" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (safePhoto.isNotBlank()) {
+                    updates["photoBase64"] = safePhoto
+                }
+                docRef.update(updates).await()
             } else {
                 docRef.set(
                     mapOf(
                         "email" to cleanEmail,
                         "name" to cleanName,
                         "phone" to cleanPhone,
+                        "upiId" to cleanUpi,
+                        "photoBase64" to safePhoto,
+                        "monthlySalaryInr" to safeMonthlySalary,
+                        "departmentNote" to safeDeptNote,
                         "role" to role.name,
                         "active" to active,
                         "addedBy" to uid,
@@ -2284,6 +2755,152 @@ class ClokartRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeAllSalaryPayouts(): Flow<List<SalaryPayout>> = flow {
+        val uid = requireUserId()
+        val path = "salary_payouts"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        SalaryPayout::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeMySalaryPayouts(employeeEmail: String): Flow<List<SalaryPayout>> = flow {
+        val uid = requireUserId()
+        val normalized = employeeEmail.trim().lowercase()
+        if (normalized.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "salary_payouts"
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("employeeEmail", normalized)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        SalaryPayout::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        emit(emptyList())
+                    } else {
+                        logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                        throw error
+                    }
+                }
+        )
+    }
+
+    suspend fun createSalaryPayout(
+        employee: StaffEmployee,
+        salaryMonth: String,
+        baseSalaryInr: Double,
+        bonusInr: Double,
+        deductionInr: Double,
+        paymentMode: SalaryPaymentMode,
+        transactionRef: String,
+        employeeUpiIdOverride: String = "",
+        notes: String = "",
+        entryType: SalaryEntryType = SalaryEntryType.SALARY
+    ): Result<Unit> {
+        val path = "salary_payouts"
+        return try {
+            val uid = requireUserId()
+            val cleanEmail = employee.email.trim().lowercase()
+            require(cleanEmail.matches(Regex("^[a-z0-9._+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"))) {
+                "Invalid employee email."
+            }
+            val cleanMonth = salaryMonth.trim().take(40)
+            require(cleanMonth.length >= 3) { "Enter period / date label (e.g. December 2026)." }
+            require(baseSalaryInr >= 0.0 && baseSalaryInr <= 10_000_000.0) {
+                "Base amount cannot be negative."
+            }
+            require(bonusInr >= 0.0 && bonusInr <= 5_000_000.0) { "Bonus / Receipt amount cannot be negative." }
+            require(deductionInr >= 0.0 && deductionInr <= 5_000_000.0) { "Deduction cannot be negative." }
+            require((baseSalaryInr + bonusInr + deductionInr) > 0.0) {
+                "Enter an amount greater than ₹0."
+            }
+            val netPaid = baseSalaryInr + bonusInr - deductionInr
+            require(netPaid >= -10_000_000.0 && netPaid <= 15_000_000.0) {
+                "Net ledger amount out of bounds."
+            }
+            val cleanRef = transactionRef.trim().take(80)
+            require(cleanRef.length >= 3) {
+                "Enter UPI UTR, Bank Transfer ref, or Receipt # (min 3 characters)."
+            }
+            val cleanUpi = employeeUpiIdOverride.trim().ifBlank { employee.upiId.trim() }
+            if (cleanUpi.isNotEmpty()) {
+                require(StorePaymentSettings.upiIdRegex.matches(cleanUpi)) {
+                    "Enter a valid employee UPI ID (e.g. staff@okicici) or leave blank."
+                }
+            }
+            val docRef = db.collection("salary_payouts").document()
+            docRef.set(
+                mapOf(
+                    "employeeEmail" to cleanEmail,
+                    "employeeName" to employee.name.trim().take(80),
+                    "employeeRole" to employee.role,
+                    "employeeUpiId" to cleanUpi,
+                    "entryType" to entryType.name,
+                    "salaryMonth" to cleanMonth,
+                    "baseSalaryInr" to baseSalaryInr,
+                    "bonusInr" to bonusInr,
+                    "deductionInr" to deductionInr,
+                    "netPaidInr" to netPaid,
+                    "paymentMode" to paymentMode.name,
+                    "transactionRef" to cleanRef,
+                    "status" to "PAID",
+                    "notes" to notes.trim().take(250),
+                    "paidByUid" to uid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun confirmSalaryReceipt(payoutId: String): Result<Unit> {
+        val path = "salary_payouts/$payoutId"
+        return try {
+            requireUserId()
+            require(payoutId.isNotBlank()) { "Salary record ID missing." }
+            db.collection("salary_payouts").document(payoutId).update(
+                mapOf(
+                    "status" to "CONFIRMED_BY_EMPLOYEE",
+                    "employeeConfirmedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -2436,6 +3053,366 @@ class ClokartRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Category Pictures (public read for signed-in shoppers, CEO writes) ---
+
+    fun observeCategorySettings(): Flow<List<CategorySetting>> = flow {
+        val uid = requireUserId()
+        val path = "category_settings"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CategorySetting::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        emit(emptyList())
+                    } else {
+                        logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                        throw error
+                    }
+                }
+        )
+    }
+
+    suspend fun saveCategorySetting(
+        categoryId: String,
+        imageBase64: String,
+        bannerNote: String = ""
+    ): Result<Unit> {
+        val cleanId = categoryId.trim().take(60)
+        val path = "category_settings/$cleanId"
+        return try {
+            val uid = requireUserId()
+            require(cleanId.isNotBlank()) { "Category ID missing." }
+            val safeImg = imageBase64.trim().take(180_000)
+            val docRef = db.collection("category_settings").document(cleanId)
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                docRef.update(
+                    mapOf(
+                        "imageBase64" to safeImg,
+                        "bannerNote" to bannerNote.trim().take(160),
+                        "updatedBy" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(
+                    mapOf(
+                        "categoryId" to cleanId,
+                        "imageBase64" to safeImg,
+                        "bannerNote" to bannerNote.trim().take(160),
+                        "updatedBy" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Staff-Only Customer Directory (strictly CEO & active company employees) ---
+
+    fun observeAllCustomersForStaff(): Flow<List<UserProfile>> = flow {
+        val uid = requireUserId()
+        val path = "users"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        UserProfile::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(
+                        compareByDescending<UserProfile> { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+                            .thenBy { it.fullName.lowercase() }
+                    )
+                }
+                .catch { error ->
+                    logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    // --- Company Warehouse Pickup Hubs (CEO/Staff manage; Approved Riders read; NEVER visible to customers) ---
+
+    fun observeWarehouses(): Flow<List<WarehouseHub>> = flow {
+        val uid = requireUserId()
+        val path = "warehouses"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        WarehouseHub::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(
+                        compareByDescending<WarehouseHub> { it.primary }
+                            .thenByDescending { it.active }
+                            .thenBy { it.name.lowercase() }
+                    )
+                }
+                .catch { error ->
+                    logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveWarehouse(warehouse: WarehouseHub): Result<Unit> {
+        val isCreate = warehouse.id.isBlank()
+        val path = if (isCreate) "warehouses" else "warehouses/${warehouse.id}"
+        return try {
+            val uid = requireUserId()
+            val cleanName = warehouse.name.trim().take(100)
+            require(cleanName.length >= 2) { "Warehouse name must be at least 2 characters." }
+            val cleanPhone = warehouse.phone.trim().take(20)
+            require(cleanPhone.length >= 8 && cleanPhone.count { it.isDigit() } >= 10) {
+                "Enter a valid 10-digit warehouse contact phone."
+            }
+            val cleanAddr = warehouse.addressLine.trim().take(260)
+            require(cleanAddr.length >= 5) { "Enter full warehouse street / godown address (min 5 chars)." }
+            val cleanCity = warehouse.city.trim().take(80)
+            require(cleanCity.length >= 2) { "Enter warehouse city." }
+            val cleanPin = warehouse.pincode.trim().take(12)
+            require(cleanPin.length >= 4) { "Enter valid pincode." }
+
+            if (isCreate) {
+                val docRef = db.collection("warehouses").document()
+                docRef.set(
+                    mapOf(
+                        "name" to cleanName,
+                        "managerName" to warehouse.managerName.trim().take(80),
+                        "phone" to cleanPhone,
+                        "addressLine" to cleanAddr,
+                        "city" to cleanCity,
+                        "state" to warehouse.state.trim().take(80),
+                        "pincode" to cleanPin,
+                        "mapQuery" to warehouse.mapQuery.trim().take(260),
+                        "openingHours" to warehouse.openingHours.trim().ifBlank { "9 AM - 9 PM" }.take(80),
+                        "primary" to warehouse.primary,
+                        "active" to warehouse.active,
+                        "updatedBy" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                db.collection("warehouses").document(warehouse.id).update(
+                    mapOf(
+                        "name" to cleanName,
+                        "managerName" to warehouse.managerName.trim().take(80),
+                        "phone" to cleanPhone,
+                        "addressLine" to cleanAddr,
+                        "city" to cleanCity,
+                        "state" to warehouse.state.trim().take(80),
+                        "pincode" to cleanPin,
+                        "mapQuery" to warehouse.mapQuery.trim().take(260),
+                        "openingHours" to warehouse.openingHours.trim().ifBlank { "9 AM - 9 PM" }.take(80),
+                        "primary" to warehouse.primary,
+                        "active" to warehouse.active,
+                        "updatedBy" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (isCreate) OperationType.CREATE else OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteWarehouse(warehouseId: String): Result<Unit> {
+        val path = "warehouses/$warehouseId"
+        return try {
+            requireUserId()
+            require(warehouseId.isNotBlank()) { "Warehouse ID missing." }
+            db.collection("warehouses").document(warehouseId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Suppliers & Supplier Payment/Receipt Ledger (strictly CEO & active staff) ---
+
+    fun observeSuppliers(): Flow<List<Supplier>> = flow {
+        val uid = requireUserId()
+        val path = "suppliers"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        Supplier::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(
+                        compareByDescending<Supplier> { it.active }
+                            .thenBy { it.name.lowercase() }
+                    )
+                }
+                .catch { error ->
+                    logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun saveSupplier(supplier: Supplier): Result<Unit> {
+        val isCreate = supplier.id.isBlank()
+        val path = if (isCreate) "suppliers" else "suppliers/${supplier.id}"
+        return try {
+            val uid = requireUserId()
+            val cleanName = supplier.name.trim().take(100)
+            require(cleanName.length >= 2) { "Supplier / vendor name must be at least 2 characters." }
+            val cleanPhone = supplier.phone.trim().take(20)
+            require(cleanPhone.length >= 8 && cleanPhone.count { it.isDigit() } >= 10) {
+                "Enter a valid 10-digit supplier phone number."
+            }
+            val cleanUpi = supplier.upiId.trim()
+            if (cleanUpi.isNotEmpty()) {
+                require(StorePaymentSettings.upiIdRegex.matches(cleanUpi)) {
+                    "Enter a valid supplier UPI ID or leave blank."
+                }
+            }
+            if (isCreate) {
+                val docRef = db.collection("suppliers").document()
+                docRef.set(
+                    mapOf(
+                        "name" to cleanName,
+                        "contactPerson" to supplier.contactPerson.trim().take(80),
+                        "phone" to cleanPhone,
+                        "email" to supplier.email.trim().take(120),
+                        "upiId" to cleanUpi,
+                        "gstNumber" to supplier.gstNumber.trim().uppercase().take(30),
+                        "address" to supplier.address.trim().take(260),
+                        "categoryNote" to supplier.categoryNote.trim().take(160),
+                        "active" to supplier.active,
+                        "createdBy" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                db.collection("suppliers").document(supplier.id).update(
+                    mapOf(
+                        "name" to cleanName,
+                        "contactPerson" to supplier.contactPerson.trim().take(80),
+                        "phone" to cleanPhone,
+                        "email" to supplier.email.trim().take(120),
+                        "upiId" to cleanUpi,
+                        "gstNumber" to supplier.gstNumber.trim().uppercase().take(30),
+                        "address" to supplier.address.trim().take(260),
+                        "categoryNote" to supplier.categoryNote.trim().take(160),
+                        "active" to supplier.active,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (isCreate) OperationType.CREATE else OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSupplier(supplierId: String): Result<Unit> {
+        val path = "suppliers/$supplierId"
+        return try {
+            requireUserId()
+            require(supplierId.isNotBlank()) { "Supplier ID missing." }
+            db.collection("suppliers").document(supplierId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeSupplierTransactions(): Flow<List<SupplierTransaction>> = flow {
+        val uid = requireUserId()
+        val path = "supplier_transactions"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        SupplierTransaction::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    logStreamErrorIfAuthenticated(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun createSupplierTransaction(
+        supplier: Supplier,
+        txnType: SupplierTransactionType,
+        amountInr: Double,
+        paymentMode: SupplierPaymentMode,
+        referenceNo: String,
+        notes: String
+    ): Result<Unit> {
+        val path = "supplier_transactions"
+        return try {
+            val uid = requireUserId()
+            require(supplier.id.isNotBlank() && supplier.name.trim().length >= 2) {
+                "Select a valid supplier."
+            }
+            require(amountInr > 0.0 && amountInr <= 100_000_000.0) {
+                "Amount must be greater than ₹0."
+            }
+            val docRef = db.collection("supplier_transactions").document()
+            docRef.set(
+                mapOf(
+                    "supplierId" to supplier.id,
+                    "supplierName" to supplier.name.trim().take(100),
+                    "txnType" to txnType.name,
+                    "amountInr" to amountInr,
+                    "paymentMode" to paymentMode.name,
+                    "referenceNo" to referenceNo.trim().take(80),
+                    "notes" to notes.trim().take(250),
+                    "recordedByUid" to uid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
         }
     }

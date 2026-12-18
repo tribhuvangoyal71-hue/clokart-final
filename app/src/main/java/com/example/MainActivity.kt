@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -70,11 +71,20 @@ import com.example.auth.AuthScreen
 import com.example.auth.signOut
 import com.example.data.ClokartRepository
 import com.example.model.StaffRole
+import com.example.ui.screens.AdminCustomerPaymentsScreen
+import com.example.ui.screens.AdminCustomersScreen
+import com.example.ui.screens.AdminEmployeeDetailScreen
+import com.example.ui.screens.AdminEmployeesDirectoryScreen
+import com.example.ui.screens.AdminRidersDirectoryScreen
+import com.example.ui.screens.AdminSuppliersScreen
+import com.example.ui.screens.AdminWarehousesScreen
 import com.example.ui.screens.AiAssistantScreen
+import com.example.ui.screens.AppGuideScreen
 import com.example.ui.screens.CartScreen
 import com.example.ui.screens.CategoriesScreen
 import com.example.ui.screens.CeoAdminScreen
 import com.example.ui.screens.CheckoutScreen
+import com.example.ui.screens.CustomerPaymentHistoryScreen
 import com.example.ui.screens.CustomerPhoneGateScreen
 import com.example.ui.screens.DeliveryPartnerScreen
 import com.example.ui.screens.EmployeeDeskScreen
@@ -84,6 +94,7 @@ import com.example.ui.screens.ProductDetailScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.theme.ClokartTheme
 import com.example.ui.viewmodel.AiShoppingViewModel
+import com.example.ui.viewmodel.AiSupportContext
 import com.example.ui.viewmodel.ClokartViewModel
 import com.example.ui.viewmodel.UiState
 import com.google.firebase.Firebase
@@ -104,8 +115,18 @@ object ClokartRoutes {
     const val EMPLOYEE_DESK = "employee_desk"
     const val AI_ASSISTANT = "ai_assistant"
     const val DELIVERY_APP = "delivery_app"
+    const val PAYMENT_HISTORY = "payment_history"
+    const val APP_GUIDE = "app_guide"
+    const val ADMIN_CUSTOMERS = "admin_customers"
+    const val ADMIN_CUSTOMER_PAYMENTS = "admin_customer_payments"
+    const val ADMIN_EMPLOYEES = "admin_employees"
+    const val ADMIN_EMPLOYEE_DETAIL = "admin_employee_detail/{empEmail}"
+    const val ADMIN_SUPPLIERS = "admin_suppliers"
+    const val ADMIN_WAREHOUSES = "admin_warehouses"
+    const val ADMIN_RIDERS = "admin_riders"
 
     fun productDetail(productId: String) = "product_detail/$productId"
+    fun employeeDetail(email: String) = "admin_employee_detail/${Uri.encode(email.trim().lowercase())}"
 }
 
 private data class BottomTab(
@@ -195,9 +216,11 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
     val currentRoute = backStackEntry?.destination?.route
 
     val productsState by viewModel.productsState.collectAsStateWithLifecycle()
+    val categoryImagesMap by viewModel.categoryImagesMap.collectAsStateWithLifecycle()
     val userProfileState by viewModel.userProfileState.collectAsStateWithLifecycle()
     val cartState by viewModel.cartState.collectAsStateWithLifecycle()
     val customerOrdersState by viewModel.customerOrdersState.collectAsStateWithLifecycle()
+    val customerPaymentHistoryState by viewModel.customerPaymentHistoryState.collectAsStateWithLifecycle()
     val customerDeliveryOtps by viewModel.customerDeliveryOtps.collectAsStateWithLifecycle()
     val myRiderProfile by viewModel.myRiderProfile.collectAsStateWithLifecycle()
     val myDeliveryRequest by viewModel.myDeliveryRequest.collectAsStateWithLifecycle()
@@ -211,6 +234,13 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
     val adminDeliveryRequestsState by viewModel.adminDeliveryRequestsState.collectAsStateWithLifecycle()
     val adminActivationOtps by viewModel.adminActivationOtps.collectAsStateWithLifecycle()
     val adminStaffEmployeesState by viewModel.adminStaffEmployeesState.collectAsStateWithLifecycle()
+    val staffDirectoryState by viewModel.staffDirectoryState.collectAsStateWithLifecycle()
+    val staffCustomersState by viewModel.staffCustomersState.collectAsStateWithLifecycle()
+    val warehousesState by viewModel.warehousesState.collectAsStateWithLifecycle()
+    val suppliersState by viewModel.suppliersState.collectAsStateWithLifecycle()
+    val supplierTransactionsState by viewModel.supplierTransactionsState.collectAsStateWithLifecycle()
+    val adminSalaryPayoutsState by viewModel.adminSalaryPayoutsState.collectAsStateWithLifecycle()
+    val mySalaryPayoutsState by viewModel.mySalaryPayoutsState.collectAsStateWithLifecycle()
     val staffCodSettlementsState by viewModel.staffCodSettlementsState.collectAsStateWithLifecycle()
     val ceoSecretVaultState by viewModel.ceoSecretVaultState.collectAsStateWithLifecycle()
     val adminLogsState by viewModel.adminLogsState.collectAsStateWithLifecycle()
@@ -248,6 +278,9 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
         recentlyViewedIds.mapNotNull { id -> allProducts.firstOrNull { it.id == id } }
     }
     val userProfile = (userProfileState as? UiState.Success)?.data
+    val activeWarehouses = (warehousesState as? UiState.Success)?.data ?: emptyList()
+    val liveCustomerOrders = (customerOrdersState as? UiState.Success)?.data ?: emptyList()
+    val liveCustomerPaymentRecords = (customerPaymentHistoryState as? UiState.Success)?.data ?: emptyList()
 
     if (userProfileState is UiState.Loading) {
         Box(
@@ -395,6 +428,7 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             recentlyViewedProducts = recentlyViewedProducts,
                             appliedCouponCode = appliedCouponCode,
                             personalReferralCode = viewModel.personalReferralCode,
+                            categoryImages = categoryImagesMap,
                             onSearchChange = viewModel::updateSearchQuery,
                             onProfileClick = { navController.navigate(ClokartRoutes.PROFILE) },
                             onCartClick = { navController.navigate(ClokartRoutes.CART) },
@@ -420,6 +454,8 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             onOpenCeoPortal = { navController.navigate(ClokartRoutes.CEO_ADMIN) },
                             onOpenDeliveryApp = { navController.navigate(ClokartRoutes.DELIVERY_APP) },
                             onOpenAiAssistant = { navController.navigate(ClokartRoutes.AI_ASSISTANT) },
+                            onOpenPaymentHistory = { navController.navigate(ClokartRoutes.PAYMENT_HISTORY) },
+                            onOpenAppGuide = { navController.navigate(ClokartRoutes.APP_GUIDE) },
                             onSeedCatalog = viewModel::adminSeedStarterCatalog
                         )
                     }
@@ -429,6 +465,8 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             selectedCategoryId = selectedCategoryId,
                             productsState = productsState,
                             wishlistIds = wishlistIds,
+                            categoryImages = categoryImagesMap,
+                            isFounder = viewModel.isFounderAccount,
                             onSelectCategory = viewModel::selectCategory,
                             onProductClick = { product ->
                                 navController.navigate(ClokartRoutes.productDetail(product.id))
@@ -442,7 +480,11 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                                     selectedDesign = product.designs.firstOrNull() ?: "Classic"
                                 )
                             },
-                            onToggleWishlist = viewModel::toggleWishlist
+                            onToggleWishlist = viewModel::toggleWishlist,
+                            onEditCategoryPhoto = { categoryId ->
+                                viewModel.selectCategory(categoryId)
+                                navController.navigate(ClokartRoutes.CEO_ADMIN)
+                            }
                         )
                     }
 
@@ -462,6 +504,8 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             isBusy = isBusy,
                             isWishlisted = product != null && product.id in wishlistIds,
                             personalReferralCode = viewModel.personalReferralCode,
+                            allProducts = allProducts,
+                            wishlistIds = wishlistIds,
                             onBack = { navController.popBackStack() },
                             onToggleWishlist = {
                                 if (product != null) viewModel.toggleWishlist(product)
@@ -473,7 +517,20 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                                 viewModel.addToCart(prod, qty, size, color, design) {
                                     navController.navigate(ClokartRoutes.CHECKOUT)
                                 }
-                            }
+                            },
+                            onProductClick = { nextProduct ->
+                                navController.navigate(ClokartRoutes.productDetail(nextProduct.id))
+                            },
+                            onQuickAdd = { p ->
+                                viewModel.addToCart(
+                                    product = p,
+                                    quantity = 1L,
+                                    selectedSize = p.sizes.firstOrNull() ?: "Standard",
+                                    selectedColor = p.colors.firstOrNull() ?: "Default",
+                                    selectedDesign = p.designs.firstOrNull() ?: "Classic"
+                                )
+                            },
+                            onToggleProductWishlist = viewModel::toggleWishlist
                         )
                     }
 
@@ -527,9 +584,26 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             ordersState = customerOrdersState,
                             isBusy = isBusy,
                             customerDeliveryOtps = customerDeliveryOtps,
-                            onCancelOrder = viewModel::cancelOrder,
+                            onCancelOrder = { order, reason, refundUpiId ->
+                                viewModel.cancelOrder(order, reason, refundUpiId)
+                            },
+                            onRequestRefund = viewModel::requestCancellationRefund,
                             onRequestReturn = viewModel::requestReturnOrReplacement,
+                            onOpenPaymentHistory = { navController.navigate(ClokartRoutes.PAYMENT_HISTORY) },
                             onExploreCatalog = { navController.navigate(ClokartRoutes.CATEGORIES) },
+                            onStatusMessage = viewModel::showStatusMessage
+                        )
+                    }
+
+                    composable(ClokartRoutes.PAYMENT_HISTORY) {
+                        CustomerPaymentHistoryScreen(
+                            paymentHistoryState = customerPaymentHistoryState,
+                            ordersState = customerOrdersState,
+                            merchantUpiSettings = merchantUpiSettings,
+                            isBusy = isBusy,
+                            onBack = { navController.popBackStack() },
+                            onRequestRefund = viewModel::requestCancellationRefund,
+                            onGoToOrders = { navController.navigate(ClokartRoutes.ORDERS) },
                             onStatusMessage = viewModel::showStatusMessage
                         )
                     }
@@ -551,7 +625,9 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             onStatusMessage = viewModel::showStatusMessage,
                             onOpenCeoPortal = { navController.navigate(ClokartRoutes.CEO_ADMIN) },
                             onOpenEmployeeDesk = { navController.navigate(ClokartRoutes.EMPLOYEE_DESK) },
-                            onOpenDeliveryApp = { navController.navigate(ClokartRoutes.DELIVERY_APP) }
+                            onOpenDeliveryApp = { navController.navigate(ClokartRoutes.DELIVERY_APP) },
+                            onOpenPaymentHistory = { navController.navigate(ClokartRoutes.PAYMENT_HISTORY) },
+                            onOpenAppGuide = { navController.navigate(ClokartRoutes.APP_GUIDE) }
                         )
                     }
 
@@ -569,11 +645,14 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             adminDeliveryRequestsState = adminDeliveryRequestsState,
                             adminActivationOtps = adminActivationOtps,
                             staffEmployeesState = adminStaffEmployeesState,
+                            adminSalaryPayoutsState = adminSalaryPayoutsState,
                             codSettlementsState = staffCodSettlementsState,
                             ceoSecretVaultState = ceoSecretVaultState,
                             adminLogsState = adminLogsState,
                             merchantUpiSettings = merchantUpiSettings,
                             lastGeneratedRiderOtp = lastGeneratedRiderOtp,
+                            categoryImages = categoryImagesMap,
+                            warehouses = activeWarehouses,
                             isBusy = isBusy,
                             onBack = { navController.popBackStack() },
                             onLoadConfig = viewModel::loadAdminSecurityConfig,
@@ -591,6 +670,7 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             onSaveProduct = viewModel::adminSaveProduct,
                             onDeleteProduct = viewModel::adminDeleteProduct,
                             onSeedCatalog = viewModel::adminSeedStarterCatalog,
+                            onSaveCategoryPhoto = viewModel::adminSaveCategoryPhoto,
                             onUpdateOrderStatus = viewModel::adminUpdateOrderStatus,
                             onDispatchOrder = viewModel::adminDispatchOrder,
                             onSaveDeliveryPartner = viewModel::adminSaveDeliveryPartner,
@@ -601,14 +681,44 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             onUpdateRiderCodLimit = viewModel::staffUpdateRiderCodLimit,
                             onDeleteDeliveryPartner = viewModel::adminDeleteDeliveryPartner,
                             onAssignOwnRider = viewModel::adminAssignOwnRider,
-                            onSaveStaffEmployee = viewModel::adminSaveStaffEmployee,
+                            onSaveStaffEmployee = { name, email, phone, role, upiId ->
+                                viewModel.adminSaveStaffEmployee(
+                                    name = name,
+                                    email = email,
+                                    phone = phone,
+                                    role = role,
+                                    upiId = upiId
+                                )
+                            },
                             onToggleStaffEmployeeActive = viewModel::adminToggleStaffEmployeeActive,
                             onDeleteStaffEmployee = viewModel::adminDeleteStaffEmployee,
+                            onPayEmployeeSalary = { emp, month, base, bonus, ded, mode, ref, upi, notes, onPaid ->
+                                viewModel.adminPayEmployeeSalary(
+                                    employee = emp,
+                                    salaryMonth = month,
+                                    baseSalaryInr = base,
+                                    bonusInr = bonus,
+                                    deductionInr = ded,
+                                    paymentMode = mode,
+                                    transactionRef = ref,
+                                    employeeUpiId = upi,
+                                    notes = notes,
+                                    onPaid = onPaid
+                                )
+                            },
                             onVerifyCodSettlement = viewModel::staffVerifyCodSettlement,
                             onDismissGeneratedRiderOtp = viewModel::clearLastGeneratedRiderOtp,
                             onOpenDeliveryApp = { navController.navigate(ClokartRoutes.DELIVERY_APP) },
+                            onOpenCustomersPage = { navController.navigate(ClokartRoutes.ADMIN_CUSTOMERS) },
+                            onOpenCustomerPaymentsPage = { navController.navigate(ClokartRoutes.ADMIN_CUSTOMER_PAYMENTS) },
+                            onOpenEmployeesDirectory = { navController.navigate(ClokartRoutes.ADMIN_EMPLOYEES) },
+                            onOpenSuppliersPage = { navController.navigate(ClokartRoutes.ADMIN_SUPPLIERS) },
+                            onOpenWarehousesPage = { navController.navigate(ClokartRoutes.ADMIN_WAREHOUSES) },
+                            onOpenRidersPage = { navController.navigate(ClokartRoutes.ADMIN_RIDERS) },
+                            onOpenAppGuide = { navController.navigate(ClokartRoutes.APP_GUIDE) },
                             onSaveMerchantUpi = viewModel::adminSaveMerchantUpiSettings,
                             onConfirmUpiPayment = viewModel::adminConfirmUpiPayment,
+                            onProcessRefund = viewModel::adminProcessRefund,
                             onHandleReturn = viewModel::adminHandleReturn,
                             onRestockCancelledOrder = viewModel::adminRestockCancelledOrder,
                             onShowStatus = viewModel::showStatusMessage
@@ -625,7 +735,9 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             riderRequestsState = adminDeliveryRequestsState,
                             activationOtps = adminActivationOtps,
                             codSettlementsState = staffCodSettlementsState,
+                            mySalaryPayoutsState = mySalaryPayoutsState,
                             lastGeneratedRiderOtp = lastGeneratedRiderOtp,
+                            warehouses = activeWarehouses,
                             isBusy = isBusy,
                             onBack = { navController.popBackStack() },
                             onApproveRiderRequest = viewModel::adminApproveRiderRequest,
@@ -635,7 +747,15 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             onUpdateRiderCodLimit = viewModel::staffUpdateRiderCodLimit,
                             onAssignOwnRider = viewModel::adminAssignOwnRider,
                             onVerifyCodSettlement = viewModel::staffVerifyCodSettlement,
+                            onConfirmSalaryReceipt = viewModel::employeeConfirmSalaryReceipt,
                             onDismissGeneratedRiderOtp = viewModel::clearLastGeneratedRiderOtp,
+                            onOpenCustomersPage = { navController.navigate(ClokartRoutes.ADMIN_CUSTOMERS) },
+                            onOpenCustomerPaymentsPage = { navController.navigate(ClokartRoutes.ADMIN_CUSTOMER_PAYMENTS) },
+                            onOpenEmployeesDirectory = { navController.navigate(ClokartRoutes.ADMIN_EMPLOYEES) },
+                            onOpenSuppliersPage = { navController.navigate(ClokartRoutes.ADMIN_SUPPLIERS) },
+                            onOpenWarehousesPage = { navController.navigate(ClokartRoutes.ADMIN_WAREHOUSES) },
+                            onOpenRidersPage = { navController.navigate(ClokartRoutes.ADMIN_RIDERS) },
+                            onOpenAppGuide = { navController.navigate(ClokartRoutes.APP_GUIDE) },
                             onShowStatus = viewModel::showStatusMessage
                         )
                     }
@@ -650,6 +770,7 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             assignedOrdersState = riderAssignedOrdersState,
                             codSettlements = riderCodSettlements,
                             merchantUpiSettings = merchantUpiSettings,
+                            warehouses = activeWarehouses,
                             isBusy = isBusy,
                             isStandaloneApp = false,
                             onBackToStore = { navController.popBackStack() },
@@ -673,13 +794,185 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                             liveProducts = allProducts,
                             onBack = { navController.popBackStack() },
                             onSendMessage = { query ->
-                                aiViewModel.sendMessage(query, allProducts)
+                                val supportContext = AiSupportContext(
+                                    userProfile = userProfile,
+                                    customerOrders = liveCustomerOrders,
+                                    paymentRecords = liveCustomerPaymentRecords,
+                                    deliveryOtps = customerDeliveryOtps,
+                                    merchantUpiSettings = merchantUpiSettings,
+                                    activeRiderProfile = myRiderProfile
+                                )
+                                aiViewModel.sendMessage(query, allProducts, supportContext)
                             },
                             onClearChat = aiViewModel::clearChat,
                             onProductClick = { product ->
                                 navController.navigate(ClokartRoutes.productDetail(product.id))
                             },
-                            onStatusMessage = viewModel::showStatusMessage
+                            onStatusMessage = viewModel::showStatusMessage,
+                            onOpenPaymentHistory = { navController.navigate(ClokartRoutes.PAYMENT_HISTORY) },
+                            onOpenOrders = { navController.navigate(ClokartRoutes.ORDERS) },
+                            onOpenAppGuide = { navController.navigate(ClokartRoutes.APP_GUIDE) }
+                        )
+                    }
+
+                    composable(ClokartRoutes.APP_GUIDE) {
+                        AppGuideScreen(
+                            isFounder = viewModel.isFounderAccount,
+                            isAuthorizedEmployee = isAuthorizedEmployee,
+                            isDeliveryRider = myRiderProfile?.active == true,
+                            onBack = { navController.popBackStack() },
+                            onOpenCategories = { navController.navigate(ClokartRoutes.CATEGORIES) },
+                            onOpenPaymentHistory = { navController.navigate(ClokartRoutes.PAYMENT_HISTORY) },
+                            onOpenOrders = { navController.navigate(ClokartRoutes.ORDERS) },
+                            onOpenAiSupport = { navController.navigate(ClokartRoutes.AI_ASSISTANT) },
+                            onOpenDeliveryApp = { navController.navigate(ClokartRoutes.DELIVERY_APP) },
+                            onOpenCustomers = { navController.navigate(ClokartRoutes.ADMIN_CUSTOMERS) },
+                            onOpenCustomerPayments = { navController.navigate(ClokartRoutes.ADMIN_CUSTOMER_PAYMENTS) },
+                            onOpenEmployees = { navController.navigate(ClokartRoutes.ADMIN_EMPLOYEES) },
+                            onOpenSuppliers = { navController.navigate(ClokartRoutes.ADMIN_SUPPLIERS) },
+                            onOpenWarehouses = { navController.navigate(ClokartRoutes.ADMIN_WAREHOUSES) },
+                            onOpenRiders = { navController.navigate(ClokartRoutes.ADMIN_RIDERS) },
+                            onOpenCeoVault = { navController.navigate(ClokartRoutes.CEO_ADMIN) }
+                        )
+                    }
+
+                    composable(ClokartRoutes.ADMIN_CUSTOMERS) {
+                        AdminCustomersScreen(
+                            isFounder = viewModel.isFounderAccount,
+                            isAuthorizedEmployee = isAuthorizedEmployee,
+                            customersState = staffCustomersState,
+                            ordersState = adminOrdersState,
+                            onBack = { navController.popBackStack() },
+                            onShowStatus = viewModel::showStatusMessage
+                        )
+                    }
+
+                    composable(ClokartRoutes.ADMIN_CUSTOMER_PAYMENTS) {
+                        AdminCustomerPaymentsScreen(
+                            isFounder = viewModel.isFounderAccount,
+                            isAuthorizedEmployee = isAuthorizedEmployee,
+                            ordersState = adminOrdersState,
+                            isBusy = isBusy,
+                            onBack = { navController.popBackStack() },
+                            onConfirmUpiPayment = viewModel::adminConfirmUpiPayment,
+                            onProcessRefund = viewModel::adminProcessRefund,
+                            onShowStatus = viewModel::showStatusMessage
+                        )
+                    }
+
+                    composable(ClokartRoutes.ADMIN_EMPLOYEES) {
+                        AdminEmployeesDirectoryScreen(
+                            isFounder = viewModel.isFounderAccount,
+                            isAuthorizedEmployee = isAuthorizedEmployee,
+                            staffEmployeesState = staffDirectoryState,
+                            isBusy = isBusy,
+                            onBack = { navController.popBackStack() },
+                            onOpenEmployeeDetail = { empEmail ->
+                                navController.navigate(ClokartRoutes.employeeDetail(empEmail))
+                            },
+                            onSaveEmployee = { name, email, phone, role, active, upiId, photoBase64, monthlySalaryInr, departmentNote ->
+                                viewModel.adminSaveStaffEmployee(
+                                    name = name,
+                                    email = email,
+                                    phone = phone,
+                                    role = role,
+                                    active = active,
+                                    upiId = upiId,
+                                    photoBase64 = photoBase64,
+                                    monthlySalaryInr = monthlySalaryInr,
+                                    departmentNote = departmentNote
+                                )
+                            },
+                            onToggleEmployeeActive = viewModel::adminToggleStaffEmployeeActive,
+                            onDeleteEmployee = viewModel::adminDeleteStaffEmployee,
+                            onShowStatus = viewModel::showStatusMessage
+                        )
+                    }
+
+                    composable(
+                        route = ClokartRoutes.ADMIN_EMPLOYEE_DETAIL,
+                        arguments = listOf(navArgument("empEmail") { type = NavType.StringType })
+                    ) { entry ->
+                        val decodedEmail = Uri.decode(entry.arguments?.getString("empEmail") ?: "")
+                        AdminEmployeeDetailScreen(
+                            employeeEmailParam = decodedEmail,
+                            currentUserEmail = viewModel.currentUserEmail,
+                            isFounder = viewModel.isFounderAccount,
+                            isAuthorizedEmployee = isAuthorizedEmployee,
+                            staffEmployeesState = staffDirectoryState,
+                            adminSalaryPayoutsState = adminSalaryPayoutsState,
+                            mySalaryPayoutsState = mySalaryPayoutsState,
+                            isBusy = isBusy,
+                            onBack = { navController.popBackStack() },
+                            onSaveEmployee = { name, email, phone, role, active, upiId, photoBase64, monthlySalaryInr, departmentNote ->
+                                viewModel.adminSaveStaffEmployee(
+                                    name = name,
+                                    email = email,
+                                    phone = phone,
+                                    role = role,
+                                    active = active,
+                                    upiId = upiId,
+                                    photoBase64 = photoBase64,
+                                    monthlySalaryInr = monthlySalaryInr,
+                                    departmentNote = departmentNote
+                                )
+                            },
+                            onRecordSalaryOrReceipt = viewModel::adminPayEmployeeSalary,
+                            onConfirmSalaryReceipt = viewModel::employeeConfirmSalaryReceipt,
+                            onShowStatus = viewModel::showStatusMessage
+                        )
+                    }
+
+                    composable(ClokartRoutes.ADMIN_SUPPLIERS) {
+                        AdminSuppliersScreen(
+                            isFounder = viewModel.isFounderAccount,
+                            isAuthorizedEmployee = isAuthorizedEmployee,
+                            suppliersState = suppliersState,
+                            transactionsState = supplierTransactionsState,
+                            isBusy = isBusy,
+                            onBack = { navController.popBackStack() },
+                            onSaveSupplier = viewModel::staffSaveSupplier,
+                            onDeleteSupplier = viewModel::adminDeleteSupplier,
+                            onRecordTransaction = viewModel::staffRecordSupplierTransaction,
+                            onShowStatus = viewModel::showStatusMessage
+                        )
+                    }
+
+                    composable(ClokartRoutes.ADMIN_WAREHOUSES) {
+                        AdminWarehousesScreen(
+                            isFounder = viewModel.isFounderAccount,
+                            isAuthorizedEmployee = isAuthorizedEmployee,
+                            warehousesState = warehousesState,
+                            isBusy = isBusy,
+                            onBack = { navController.popBackStack() },
+                            onSaveWarehouse = viewModel::staffSaveWarehouse,
+                            onDeleteWarehouse = viewModel::adminDeleteWarehouse,
+                            onShowStatus = viewModel::showStatusMessage
+                        )
+                    }
+
+                    composable(ClokartRoutes.ADMIN_RIDERS) {
+                        AdminRidersDirectoryScreen(
+                            isFounder = viewModel.isFounderAccount,
+                            isAuthorizedEmployee = isAuthorizedEmployee,
+                            ordersState = adminOrdersState,
+                            ridersState = adminDeliveryPartnersState,
+                            riderRequestsState = adminDeliveryRequestsState,
+                            activationOtps = adminActivationOtps,
+                            codSettlementsState = staffCodSettlementsState,
+                            lastGeneratedRiderOtp = lastGeneratedRiderOtp,
+                            isBusy = isBusy,
+                            onBack = { navController.popBackStack() },
+                            onOpenDeliveryApp = { navController.navigate(ClokartRoutes.DELIVERY_APP) },
+                            onApproveRequest = viewModel::adminApproveRiderRequest,
+                            onRejectRequest = viewModel::adminRejectRiderRequest,
+                            onIssueDirectRiderInvite = viewModel::adminIssueDirectRiderInvite,
+                            onToggleRiderActive = viewModel::adminToggleDeliveryPartnerActive,
+                            onUpdateRiderCodLimit = viewModel::staffUpdateRiderCodLimit,
+                            onDeleteRider = viewModel::adminDeleteDeliveryPartner,
+                            onVerifyCodSettlement = viewModel::staffVerifyCodSettlement,
+                            onDismissGeneratedRiderOtp = viewModel::clearLastGeneratedRiderOtp,
+                            onShowStatus = viewModel::showStatusMessage
                         )
                     }
                 }

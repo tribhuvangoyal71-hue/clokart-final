@@ -83,6 +83,14 @@ service cloud.firestore {
              data.featured is bool &&
              data.imageKey is string && data.imageKey.size() <= 120 &&
              (!('imageBase64' in data) || (data.imageBase64 is string && data.imageBase64.size() <= 250000)) &&
+             (!('galleryImages' in data) || (
+               data.galleryImages is list &&
+               data.galleryImages.size() <= 4 &&
+               (data.galleryImages.size() == 0 || (data.galleryImages[0] is string && data.galleryImages[0].size() <= 140000)) &&
+               (data.galleryImages.size() <= 1 || (data.galleryImages[1] is string && data.galleryImages[1].size() <= 140000)) &&
+               (data.galleryImages.size() <= 2 || (data.galleryImages[2] is string && data.galleryImages[2].size() <= 140000)) &&
+               (data.galleryImages.size() <= 3 || (data.galleryImages[3] is string && data.galleryImages[3].size() <= 140000))
+             )) &&
              data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128;
     }
 
@@ -158,7 +166,11 @@ service cloud.firestore {
              data.totalInr <= expectedTotal + 0.01;
     }
 
-    function isValidOrderMutableFields(data) {
+    function isValidUpiOrBlank(upi) {
+      return upi is string && upi.size() <= 100 && upi.matches('^$|^[a-zA-Z0-9.\\-_]+@[a-zA-Z0-9]+$');
+    }
+
+    function isValidOrderCoreUpdate(data) {
       return data.paymentStatus in ['PAID', 'PENDING_COD', 'UPI_VERIFY_PENDING', 'REFUNDED'] &&
              data.status in [
                'PLACED', 'PACKING', 'SHIPPED', 'DELIVERED',
@@ -166,25 +178,15 @@ service cloud.firestore {
                'RETURN_APPROVED', 'RETURN_COMPLETED', 'RETURN_REJECTED',
                'CANCELLED'
              ] &&
-             (!('returnType' in data) || data.returnType in ['', 'RETURN', 'REPLACEMENT']) &&
-             (!('returnReason' in data) || (data.returnReason is string && data.returnReason.size() <= 300)) &&
-             data.trackingNote is string && data.trackingNote.size() <= 250 &&
-             (!('courierPartner' in data) || (data.courierPartner is string && data.courierPartner.size() <= 60)) &&
-             (!('awbNumber' in data) || (data.awbNumber is string && data.awbNumber.matches('^$|^[a-zA-Z0-9\\-_]{3,60}$'))) &&
-             (!('trackingUrl' in data) || (data.trackingUrl is string && data.trackingUrl.matches('^$|^https://.{4,280}$'))) &&
-             (!('estimatedDelivery' in data) || (data.estimatedDelivery is string && data.estimatedDelivery.size() <= 80)) &&
-             (!('assignedRiderEmail' in data) || (data.assignedRiderEmail is string && data.assignedRiderEmail.size() <= 120)) &&
-             (!('assignedRiderName' in data) || (data.assignedRiderName is string && data.assignedRiderName.size() <= 80)) &&
-             (!('assignedRiderPhone' in data) || (data.assignedRiderPhone is string && data.assignedRiderPhone.size() <= 20)) &&
-             (!('assignedRiderFaceBase64' in data) || (data.assignedRiderFaceBase64 is string && data.assignedRiderFaceBase64.size() <= 220000)) &&
-             (!('deliveryOtpHash' in data) || (data.deliveryOtpHash is string && data.deliveryOtpHash.size() <= 64)) &&
-             (!('deliveryOtpEnteredHash' in data) || (data.deliveryOtpEnteredHash is string && data.deliveryOtpEnteredHash.size() <= 64)) &&
-             (!('pickupLocation' in data) || (data.pickupLocation is string && data.pickupLocation.size() <= 280)) &&
-             (!('otpSentByRider' in data) || data.otpSentByRider is bool) &&
-             (!('codSettledToCompany' in data) || data.codSettledToCompany is bool) &&
-             (!('codSettledAt' in data) || data.codSettledAt is timestamp) &&
-             (!('codSettlementRef' in data) || (data.codSettlementRef is string && data.codSettlementRef.size() <= 80)) &&
-             (!('codVerifiedBy' in data) || (data.codVerifiedBy is string && data.codVerifiedBy.size() <= 128));
+             data.trackingNote is string && data.trackingNote.size() <= 250;
+    }
+
+    function isValidOrderLogistics(data) {
+      return data.get('courierPartner', '') is string && data.get('courierPartner', '').size() <= 60 &&
+             data.get('awbNumber', '') is string && data.get('awbNumber', '').matches('^$|^[a-zA-Z0-9\\-_]{3,60}$') &&
+             data.get('trackingUrl', '') is string && data.get('trackingUrl', '').matches('^$|^https://.{4,280}$') &&
+             data.get('estimatedDelivery', '') is string && data.get('estimatedDelivery', '').size() <= 80 &&
+             data.get('assignedRiderFaceBase64', '') is string && data.get('assignedRiderFaceBase64', '').size() <= 220000;
     }
 
     function isValidOrder(data) {
@@ -195,6 +197,8 @@ service cloud.firestore {
              data.paymentMethod in ['ONLINE', 'COD'] &&
              data.paymentRef is string && data.paymentRef.size() <= 80 &&
              (!('upiTxnRef' in data) || (data.upiTxnRef is string && data.upiTxnRef.size() <= 80)) &&
+             (!('merchantUpiId' in data) || isValidUpiOrBlank(data.merchantUpiId)) &&
+             (!('paymentChannel' in data) || (data.paymentChannel is string && data.paymentChannel.size() <= 40)) &&
              data.subtotalInr is number && data.subtotalInr > 0 && data.subtotalInr <= 100000000 &&
              data.deliveryFeeInr is number && data.deliveryFeeInr >= 0 && data.deliveryFeeInr <= 10000 &&
              (!('discountInr' in data) || (data.discountInr is number && data.discountInr >= 0 && data.discountInr <= data.subtotalInr * 0.5 && data.discountInr <= 5000)) &&
@@ -208,9 +212,56 @@ service cloud.firestore {
       return data.email is string && data.email == empEmail &&
              data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
              data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 20 &&
+             (!('upiId' in data) || isValidUpiOrBlank(data.upiId)) &&
+             (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 180000)) &&
+             (!('monthlySalaryInr' in data) || (data.monthlySalaryInr is number && data.monthlySalaryInr >= 0.0 && data.monthlySalaryInr <= 10000000.0)) &&
+             (!('departmentNote' in data) || (data.departmentNote is string && data.departmentNote.size() <= 160)) &&
              data.role is string && data.role in ['DISPATCH_MANAGER', 'OPERATIONS_EXECUTIVE', 'FINANCE_CLERK'] &&
              data.active is bool &&
              data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 128;
+    }
+
+    function isValidCustomerPaymentRecord(data, userId, paymentId) {
+      return data.userId == userId &&
+             data.orderId == paymentId &&
+             (!('orderShortId' in data) || (data.orderShortId is string && data.orderShortId.size() <= 20)) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.paymentMethod in ['ONLINE', 'COD'] &&
+             data.paymentStatus in ['PAID', 'PENDING_COD', 'UPI_VERIFY_PENDING', 'REFUNDED'] &&
+             (!('paymentChannel' in data) || (data.paymentChannel is string && data.paymentChannel.size() <= 40)) &&
+             (!('merchantUpiId' in data) || isValidUpiOrBlank(data.merchantUpiId)) &&
+             (!('upiTxnRef' in data) || (data.upiTxnRef is string && data.upiTxnRef.size() <= 80)) &&
+             (!('paymentRef' in data) || (data.paymentRef is string && data.paymentRef.size() <= 80)) &&
+             data.amountInr is number && data.amountInr > 0 && data.amountInr <= 100000000 &&
+             data.orderStatus is string && data.orderStatus.size() >= 2 && data.orderStatus.size() <= 40 &&
+             (!('cancelReason' in data) || (data.cancelReason is string && data.cancelReason.size() <= 300)) &&
+             data.refundStatus in ['NONE', 'NOT_REQUIRED', 'REFUND_REQUESTED', 'REFUND_PROCESSING', 'REFUND_COMPLETED', 'REFUND_DECLINED'] &&
+             (!('refundAmountInr' in data) || (data.refundAmountInr is number && data.refundAmountInr >= 0 && data.refundAmountInr <= 100000000)) &&
+             (!('refundUpiId' in data) || isValidUpiOrBlank(data.refundUpiId)) &&
+             (!('refundTxnRef' in data) || (data.refundTxnRef is string && data.refundTxnRef.size() <= 80)) &&
+             (!('refundNote' in data) || (data.refundNote is string && data.refundNote.size() <= 250));
+    }
+
+    function isValidSalaryPayout(data) {
+      let computedNet = data.baseSalaryInr + data.bonusInr - data.deductionInr;
+      return data.employeeEmail is string && isValidRiderId(data.employeeEmail) &&
+             data.employeeName is string && data.employeeName.size() >= 2 && data.employeeName.size() <= 80 &&
+             data.employeeRole in ['DISPATCH_MANAGER', 'OPERATIONS_EXECUTIVE', 'FINANCE_CLERK'] &&
+             (!('employeeUpiId' in data) || isValidUpiOrBlank(data.employeeUpiId)) &&
+             (!('entryType' in data) || data.entryType in ['SALARY', 'BONUS', 'ADVANCE', 'EXPENSE_RECEIPT', 'DEDUCTION']) &&
+             data.salaryMonth is string && data.salaryMonth.size() >= 3 && data.salaryMonth.size() <= 40 &&
+             data.baseSalaryInr is number && data.baseSalaryInr >= 0.0 && data.baseSalaryInr <= 10000000.0 &&
+             data.bonusInr is number && data.bonusInr >= 0.0 && data.bonusInr <= 5000000.0 &&
+             data.deductionInr is number && data.deductionInr >= 0.0 && data.deductionInr <= 5000000.0 &&
+             (data.baseSalaryInr + data.bonusInr + data.deductionInr) > 0.0 &&
+             data.netPaidInr is number && data.netPaidInr >= -10000000.0 && data.netPaidInr <= 15000000.0 &&
+             data.netPaidInr >= computedNet - 0.01 &&
+             data.netPaidInr <= computedNet + 0.01 &&
+             data.paymentMode in ['UPI_TRANSFER', 'BANK_TRANSFER', 'CASH_IN_HAND'] &&
+             data.transactionRef is string && data.transactionRef.size() >= 3 && data.transactionRef.size() <= 80 &&
+             data.status in ['PAID', 'CONFIRMED_BY_EMPLOYEE'] &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 250)) &&
+             data.paidByUid is string && data.paidByUid.size() >= 1 && data.paidByUid.size() <= 128;
     }
 
     function isValidDeliveryPartner(data, riderEmail) {
@@ -321,7 +372,7 @@ service cloud.firestore {
                          'name', 'description', 'categoryId', 'subCategory',
                          'priceInr', 'originalPriceInr', 'sizes', 'colors',
                          'designs', 'stockCount', 'active', 'featured',
-                         'imageKey', 'imageBase64', 'createdBy', 'createdAt', 'updatedAt'
+                         'imageKey', 'imageBase64', 'galleryImages', 'createdBy', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
@@ -340,7 +391,7 @@ service cloud.firestore {
                              'name', 'description', 'categoryId', 'subCategory',
                              'priceInr', 'originalPriceInr', 'sizes', 'colors',
                              'designs', 'stockCount', 'active', 'featured',
-                             'imageKey', 'imageBase64', 'updatedAt'
+                             'imageKey', 'imageBase64', 'galleryImages', 'updatedAt'
                            ])
                          ) ||
                          (
@@ -355,10 +406,10 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(productId) && isAdmin();
     }
 
-    // Customer Profiles & Saved Addresses (strict owner-only PII isolation)
+    // Customer Profiles & Saved Addresses (owner-only write, readable by CEO and active employees for customer service)
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
-      allow list: if isOwner(userId);
+      allow get: if isValidId(userId) && (isOwner(userId) || isStaffOperator());
+      allow list: if isOwner(userId) || isBootstrappedAdmin() || isActiveEmployee();
 
       allow create: if isOwner(userId) &&
                        isValidId(userId) &&
@@ -473,6 +524,73 @@ service cloud.firestore {
 
         allow delete: if isOwner(userId) || isAdmin();
       }
+
+      // Customer-only UPI/COD Payment History & Cancellation Refund Tracker (strictly separate from employee salaries)
+      match /payment_history/{paymentId} {
+        allow get: if isValidId(userId) && isValidId(paymentId) && (isOwner(userId) || isStaffOperator());
+        allow list: if isOwner(userId) || isBootstrappedAdmin() || isActiveEmployee();
+
+        allow create: if isValidId(userId) &&
+                         isValidId(paymentId) &&
+                         isValidCustomerPaymentRecord(incoming(), userId, paymentId) &&
+                         incoming().refundStatus in ['NONE', 'NOT_REQUIRED', 'REFUND_REQUESTED'] &&
+                         incoming().keys().hasAll([
+                           'userId', 'orderId', 'title', 'paymentMethod', 'paymentStatus',
+                           'amountInr', 'orderStatus', 'refundStatus', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'orderId', 'orderShortId', 'title', 'paymentMethod', 'paymentStatus',
+                           'paymentChannel', 'merchantUpiId', 'upiTxnRef', 'paymentRef', 'amountInr',
+                           'orderStatus', 'cancelReason', 'refundStatus', 'refundAmountInr',
+                           'refundUpiId', 'refundTxnRef', 'refundNote', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         (
+                           isAdmin() ||
+                           (
+                             isOwner(userId) &&
+                             (
+                               incoming().paymentStatus in ['UPI_VERIFY_PENDING', 'PENDING_COD'] ||
+                               (
+                                 exists(/databases/$(database)/documents/orders/$(paymentId)) &&
+                                 get(/databases/$(database)/documents/orders/$(paymentId)).data.userId == userId &&
+                                 get(/databases/$(database)/documents/orders/$(paymentId)).data.paymentStatus == incoming().paymentStatus
+                               )
+                             )
+                           )
+                         );
+
+        allow update: if isValidId(userId) &&
+                         isValidId(paymentId) &&
+                         isValidCustomerPaymentRecord(incoming(), userId, paymentId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().orderId == existing().orderId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         (
+                           (
+                             isAdmin() &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'paymentStatus', 'orderStatus', 'cancelReason',
+                               'refundStatus', 'refundAmountInr', 'refundUpiId',
+                               'refundTxnRef', 'refundNote', 'updatedAt'
+                             ])
+                           ) ||
+                           (
+                             isOwner(userId) &&
+                             incoming().paymentStatus == existing().paymentStatus &&
+                             incoming().amountInr == existing().amountInr &&
+                             incoming().refundStatus in ['NONE', 'NOT_REQUIRED', 'REFUND_REQUESTED'] &&
+                             incoming().diff(existing()).affectedKeys().hasOnly([
+                               'orderStatus', 'cancelReason', 'refundStatus',
+                               'refundAmountInr', 'refundUpiId', 'refundNote', 'updatedAt'
+                             ])
+                           )
+                         );
+
+        allow delete: if false;
+      }
     }
 
     // Orders: Server-enforced product pricing, totals, coupons, UPI_VERIFY_PENDING gate, own-fleet rider access & COD company settlement
@@ -521,6 +639,7 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'userId', 'customerName', 'customerPhone', 'shippingAddress',
                          'paymentMethod', 'paymentStatus', 'paymentRef', 'upiTxnRef',
+                         'merchantUpiId', 'paymentChannel',
                          'subtotalInr', 'deliveryFeeInr', 'discountInr', 'couponCode', 'totalInr',
                          'status', 'returnType', 'returnReason', 'trackingNote', 'codSettledToCompany',
                          'items', 'createdAt', 'updatedAt'
@@ -530,13 +649,18 @@ service cloud.firestore {
 
       allow update: if isSignedIn() &&
                        isValidId(orderId) &&
-                       isValidOrderMutableFields(incoming()) &&
+                       isValidOrderCoreUpdate(incoming()) &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                        (
                          (
                            isAdmin() &&
+                           isValidOrderLogistics(incoming()) &&
+                           incoming().get('refundStatus', '') in ['', 'NOT_REQUIRED', 'REFUND_REQUESTED', 'REFUND_PROCESSING', 'REFUND_COMPLETED', 'REFUND_DECLINED'] &&
+                           isValidUpiOrBlank(incoming().get('refundUpiId', '')) &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'status', 'paymentStatus', 'trackingNote',
+                             'cancelReason', 'refundStatus', 'refundAmountInr', 'refundUpiId',
+                             'refundTxnRef', 'refundNote', 'refundRequestedAt', 'refundCompletedAt',
                              'courierPartner', 'awbNumber', 'trackingUrl', 'estimatedDelivery',
                              'assignedRiderEmail', 'assignedRiderName', 'assignedRiderPhone', 'assignedRiderFaceBase64',
                              'pickupLocation', 'otpSentByRider',
@@ -546,21 +670,51 @@ service cloud.firestore {
                            ])
                          ) ||
                          (
-                           isActiveEmployee() &&
-                           incoming().paymentStatus == existing().paymentStatus &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'status', 'trackingNote',
-                             'courierPartner', 'awbNumber', 'trackingUrl', 'estimatedDelivery',
-                             'assignedRiderEmail', 'assignedRiderName', 'assignedRiderPhone', 'assignedRiderFaceBase64',
-                             'pickupLocation', 'otpSentByRider',
-                             'deliveryOtpHash',
-                             'codSettledToCompany', 'codSettledAt', 'codSettlementRef', 'codVerifiedBy',
-                             'updatedAt'
-                           ]) &&
+                           existing().userId == request.auth.uid &&
                            (
-                             !('codSettledToCompany' in incoming()) ||
-                             incoming().codSettledToCompany == false ||
-                             (incoming().codSettledToCompany == true && incoming().codVerifiedBy == request.auth.uid)
+                             (
+                               existing().status in ['PLACED', 'PACKING'] &&
+                               incoming().status == 'CANCELLED' &&
+                               incoming().paymentStatus == existing().paymentStatus &&
+                               incoming().get('refundStatus', '') in ['', 'NOT_REQUIRED', 'REFUND_REQUESTED'] &&
+                               isValidUpiOrBlank(incoming().get('refundUpiId', '')) &&
+                               incoming().get('refundAmountInr', 0.0) in [0.0, existing().totalInr] &&
+                               (!('refundRequestedAt' in incoming()) || (incoming().refundRequestedAt is timestamp && incoming().refundRequestedAt <= request.time)) &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'status', 'trackingNote', 'cancelReason',
+                                 'refundStatus', 'refundAmountInr', 'refundUpiId',
+                                 'refundNote', 'refundRequestedAt', 'updatedAt'
+                               ])
+                             ) ||
+                             (
+                               existing().status == 'CANCELLED' &&
+                               existing().paymentMethod == 'ONLINE' &&
+                               existing().paymentStatus in ['UPI_VERIFY_PENDING', 'PAID'] &&
+                               existing().get('refundStatus', '') in ['', 'NOT_REQUIRED', 'REFUND_DECLINED', 'REFUND_REQUESTED'] &&
+                               incoming().status == 'CANCELLED' &&
+                               incoming().paymentStatus == existing().paymentStatus &&
+                               incoming().get('refundStatus', '') == 'REFUND_REQUESTED' &&
+                               'refundUpiId' in incoming() &&
+                               incoming().refundUpiId is string &&
+                               incoming().refundUpiId.matches('^[a-zA-Z0-9.\\-_]+@[a-zA-Z0-9]+$') &&
+                               incoming().get('refundAmountInr', 0.0) == existing().totalInr &&
+                               (!('refundRequestedAt' in incoming()) || (incoming().refundRequestedAt is timestamp && incoming().refundRequestedAt <= request.time)) &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'refundStatus', 'refundAmountInr', 'refundUpiId',
+                                 'refundNote', 'refundRequestedAt', 'trackingNote', 'updatedAt'
+                               ])
+                             ) ||
+                             (
+                               existing().status == 'DELIVERED' &&
+                               incoming().status in ['RETURN_REQUESTED', 'REPLACEMENT_REQUESTED'] &&
+                               incoming().get('returnType', '') in ['RETURN', 'REPLACEMENT'] &&
+                               incoming().get('returnReason', '') is string &&
+                               incoming().get('returnReason', '').size() >= 3 &&
+                               incoming().get('returnReason', '').size() <= 300 &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'status', 'returnType', 'returnReason', 'trackingNote', 'updatedAt'
+                               ])
+                             )
                            )
                          ) ||
                          (
@@ -595,9 +749,8 @@ service cloud.firestore {
                                  'status', 'paymentStatus', 'trackingNote', 'deliveryOtpEnteredHash', 'updatedAt'
                                ]) &&
                                (
-                                 !('deliveryOtpHash' in existing()) ||
-                                 existing().deliveryOtpHash == '' ||
-                                 ('deliveryOtpEnteredHash' in incoming() && incoming().deliveryOtpEnteredHash == existing().deliveryOtpHash)
+                                 existing().get('deliveryOtpHash', '') == '' ||
+                                 incoming().get('deliveryOtpEnteredHash', '') == existing().deliveryOtpHash
                                ) &&
                                (
                                  incoming().paymentStatus == existing().paymentStatus ||
@@ -607,47 +760,47 @@ service cloud.firestore {
                            )
                          ) ||
                          (
-                           existing().userId == request.auth.uid &&
-                           existing().status == 'PLACED' &&
-                           incoming().status == 'CANCELLED' &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'trackingNote', 'updatedAt'])
-                         ) ||
-                         (
-                           existing().userId == request.auth.uid &&
-                           existing().status == 'DELIVERED' &&
-                           incoming().status in ['RETURN_REQUESTED', 'REPLACEMENT_REQUESTED'] &&
-                           incoming().returnType in ['RETURN', 'REPLACEMENT'] &&
-                           incoming().returnReason is string &&
-                           incoming().returnReason.size() >= 3 &&
-                           incoming().returnReason.size() <= 300 &&
+                           isActiveEmployee() &&
+                           isValidOrderLogistics(incoming()) &&
+                           incoming().paymentStatus == existing().paymentStatus &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'status', 'returnType', 'returnReason', 'trackingNote', 'updatedAt'
-                           ])
+                             'status', 'trackingNote',
+                             'courierPartner', 'awbNumber', 'trackingUrl', 'estimatedDelivery',
+                             'assignedRiderEmail', 'assignedRiderName', 'assignedRiderPhone', 'assignedRiderFaceBase64',
+                             'pickupLocation', 'otpSentByRider',
+                             'deliveryOtpHash',
+                             'codSettledToCompany', 'codSettledAt', 'codSettlementRef', 'codVerifiedBy',
+                             'updatedAt'
+                           ]) &&
+                           (
+                             incoming().get('codSettledToCompany', false) == false ||
+                             incoming().get('codVerifiedBy', '') == request.auth.uid
+                           )
                          )
                        );
 
       allow delete: if false;
     }
 
-    // Trivokart Company Staff Employees (strictly provisioned by CEO; employee can read own doc)
+    // Trivokart Company Staff Employees (CEO manages; active staff can read directory)
     match /staff_employees/{empEmail} {
       allow get: if isSignedIn() &&
                     isValidRiderId(empEmail) &&
                     (
-                      isAdmin() ||
+                      isStaffOperator() ||
                       ('email_verified' in request.auth.token &&
                        request.auth.token.email_verified == true &&
                        'email' in request.auth.token &&
                        request.auth.token.email.lower() == empEmail)
                     );
-      allow list: if isBootstrappedAdmin();
+      allow list: if isBootstrappedAdmin() || isActiveEmployee();
 
       allow create: if isAdmin() &&
                        isValidRiderId(empEmail) &&
                        isValidStaffEmployee(incoming(), empEmail) &&
                        incoming().addedBy == request.auth.uid &&
                        incoming().keys().hasAll(['email', 'name', 'phone', 'role', 'active', 'addedBy', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['email', 'name', 'phone', 'role', 'active', 'addedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['email', 'name', 'phone', 'upiId', 'photoBase64', 'monthlySalaryInr', 'departmentNote', 'role', 'active', 'addedBy', 'createdAt', 'updatedAt']) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
 
@@ -656,9 +809,74 @@ service cloud.firestore {
                        isValidStaffEmployee(incoming(), empEmail) &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'role', 'active', 'addedBy', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'upiId', 'photoBase64', 'monthlySalaryInr', 'departmentNote', 'role', 'active', 'addedBy', 'updatedAt']);
 
       allow delete: if isAdmin() && isValidRiderId(empEmail);
+    }
+
+    // Strictly Separate Employee Salary & Expense/Receipt Ledger (CEO manages all; active employee reads/confirms ONLY own entries)
+    match /salary_payouts/{payoutId} {
+      allow get: if isSignedIn() && isValidId(payoutId) && (
+        isAdmin() ||
+        (isActiveEmployee() && existing().employeeEmail == request.auth.token.email.lower())
+      );
+      allow list: if isSignedIn() && (
+        isBootstrappedAdmin() ||
+        (isActiveEmployee() && existing().employeeEmail == request.auth.token.email.lower())
+      );
+
+      allow create: if isAdmin() &&
+                       isValidId(payoutId) &&
+                       isValidSalaryPayout(incoming()) &&
+                       incoming().paidByUid == request.auth.uid &&
+                       incoming().status == 'PAID' &&
+                       incoming().keys().hasAll([
+                         'employeeEmail', 'employeeName', 'employeeRole', 'salaryMonth',
+                         'baseSalaryInr', 'bonusInr', 'deductionInr', 'netPaidInr',
+                         'paymentMode', 'transactionRef', 'status', 'paidByUid',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'employeeEmail', 'employeeName', 'employeeRole', 'employeeUpiId', 'entryType', 'salaryMonth',
+                         'baseSalaryInr', 'bonusInr', 'deductionInr', 'netPaidInr',
+                         'paymentMode', 'transactionRef', 'status', 'notes', 'paidByUid',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isSignedIn() &&
+                       isValidId(payoutId) &&
+                       isValidSalaryPayout(incoming()) &&
+                       incoming().employeeEmail == existing().employeeEmail &&
+                       incoming().baseSalaryInr == existing().baseSalaryInr &&
+                       incoming().bonusInr == existing().bonusInr &&
+                       incoming().deductionInr == existing().deductionInr &&
+                       incoming().netPaidInr == existing().netPaidInr &&
+                       incoming().paidByUid == existing().paidByUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (
+                           isAdmin() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'transactionRef', 'notes', 'paymentMode', 'employeeUpiId', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           isActiveEmployee() &&
+                           existing().employeeEmail == request.auth.token.email.lower() &&
+                           existing().status == 'PAID' &&
+                           incoming().status == 'CONFIRMED_BY_EMPLOYEE' &&
+                           incoming().employeeConfirmedAt is timestamp &&
+                           incoming().employeeConfirmedAt <= request.time &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'status', 'employeeConfirmedAt', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if false;
     }
 
     // Trivokart Own-Fleet Delivery Riders (managed by CEO/Employees, or self-activated with OTP + mandatory Face Photo)
@@ -992,6 +1210,157 @@ service cloud.firestore {
     match /admins/{uid} {
       allow get: if isOwner(uid) && isValidId(uid);
       allow list, create, update, delete: if false;
+    }
+
+    // Category Pictures controlled by CEO and displayed in vertical category rail
+    match /category_settings/{categoryId} {
+      allow get: if isSignedIn() && isValidId(categoryId);
+      allow list: if isSignedIn();
+
+      allow create: if isAdmin() &&
+                       isValidId(categoryId) &&
+                       incoming().categoryId == categoryId &&
+                       incoming().imageBase64 is string && incoming().imageBase64.size() <= 180000 &&
+                       (!('bannerNote' in incoming()) || (incoming().bannerNote is string && incoming().bannerNote.size() <= 160)) &&
+                       incoming().updatedBy == request.auth.uid &&
+                       incoming().keys().hasAll(['categoryId', 'imageBase64', 'updatedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['categoryId', 'imageBase64', 'bannerNote', 'updatedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isAdmin() &&
+                       isValidId(categoryId) &&
+                       incoming().categoryId == existing().categoryId &&
+                       incoming().imageBase64 is string && incoming().imageBase64.size() <= 180000 &&
+                       (!('bannerNote' in incoming()) || (incoming().bannerNote is string && incoming().bannerNote.size() <= 160)) &&
+                       incoming().updatedBy == request.auth.uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['imageBase64', 'bannerNote', 'updatedBy', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(categoryId);
+    }
+
+    function isValidWarehouse(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+             (!('managerName' in data) || (data.managerName is string && data.managerName.size() <= 80)) &&
+             data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 20 &&
+             data.addressLine is string && data.addressLine.size() >= 5 && data.addressLine.size() <= 260 &&
+             data.city is string && data.city.size() >= 2 && data.city.size() <= 80 &&
+             (!('state' in data) || (data.state is string && data.state.size() <= 80)) &&
+             data.pincode is string && data.pincode.size() >= 4 && data.pincode.size() <= 12 &&
+             (!('mapQuery' in data) || (data.mapQuery is string && data.mapQuery.size() <= 260)) &&
+             (!('openingHours' in data) || (data.openingHours is string && data.openingHours.size() <= 80)) &&
+             data.primary is bool &&
+             data.active is bool &&
+             data.updatedBy is string && data.updatedBy == request.auth.uid;
+    }
+
+    // Company Warehouse Pickup Hubs (readable ONLY by CEO, active staff & active approved riders; NEVER visible to customers)
+    match /warehouses/{warehouseId} {
+      allow get: if isValidId(warehouseId) && (isStaffOperator() || isApprovedRider());
+      allow list: if isStaffOperator() || isApprovedRider();
+
+      allow create: if isStaffOperator() &&
+                       isValidId(warehouseId) &&
+                       isValidWarehouse(incoming()) &&
+                       incoming().keys().hasAll(['name', 'phone', 'addressLine', 'city', 'pincode', 'primary', 'active', 'updatedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'name', 'managerName', 'phone', 'addressLine', 'city', 'state', 'pincode',
+                         'mapQuery', 'openingHours', 'primary', 'active', 'updatedBy', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isStaffOperator() &&
+                       isValidId(warehouseId) &&
+                       isValidWarehouse(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'name', 'managerName', 'phone', 'addressLine', 'city', 'state', 'pincode',
+                         'mapQuery', 'openingHours', 'primary', 'active', 'updatedBy', 'updatedAt'
+                       ]);
+
+      allow delete: if isAdmin() && isValidId(warehouseId);
+    }
+
+    function isValidSupplier(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+             (!('contactPerson' in data) || (data.contactPerson is string && data.contactPerson.size() <= 80)) &&
+             data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 20 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
+             (!('upiId' in data) || isValidUpiOrBlank(data.upiId)) &&
+             (!('gstNumber' in data) || (data.gstNumber is string && data.gstNumber.size() <= 30)) &&
+             (!('address' in data) || (data.address is string && data.address.size() <= 260)) &&
+             (!('categoryNote' in data) || (data.categoryNote is string && data.categoryNote.size() <= 160)) &&
+             data.active is bool &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128;
+    }
+
+    // Suppliers Directory (strictly CEO & active company employees only; ZERO customer/rider access)
+    match /suppliers/{supplierId} {
+      allow get: if isValidId(supplierId) && isStaffOperator();
+      allow list: if isBootstrappedAdmin() || isActiveEmployee();
+
+      allow create: if isStaffOperator() &&
+                       isValidId(supplierId) &&
+                       isValidSupplier(incoming()) &&
+                       incoming().createdBy == request.auth.uid &&
+                       incoming().keys().hasAll(['name', 'phone', 'active', 'createdBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'name', 'contactPerson', 'phone', 'email', 'upiId', 'gstNumber',
+                         'address', 'categoryNote', 'active', 'createdBy', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isStaffOperator() &&
+                       isValidId(supplierId) &&
+                       isValidSupplier(incoming()) &&
+                       incoming().createdBy == existing().createdBy &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'name', 'contactPerson', 'phone', 'email', 'upiId', 'gstNumber',
+                         'address', 'categoryNote', 'active', 'updatedAt'
+                       ]);
+
+      allow delete: if isAdmin() && isValidId(supplierId);
+    }
+
+    function isValidSupplierTxn(data) {
+      return data.supplierId is string && data.supplierId.size() >= 1 && data.supplierId.size() <= 128 &&
+             data.supplierName is string && data.supplierName.size() >= 2 && data.supplierName.size() <= 100 &&
+             data.txnType in ['PURCHASE_BILL', 'PAYMENT_SENT', 'RECEIPT_RECEIVED'] &&
+             data.amountInr is number && data.amountInr > 0.0 && data.amountInr <= 100000000.0 &&
+             data.paymentMode in ['UPI_TRANSFER', 'BANK_TRANSFER', 'CASH_IN_HAND', 'CREDIT_BILL'] &&
+             (!('referenceNo' in data) || (data.referenceNo is string && data.referenceNo.size() <= 80)) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 250)) &&
+             data.recordedByUid is string && data.recordedByUid == request.auth.uid;
+    }
+
+    // Supplier Bills, Payments Sent & Receipts Received Ledger (strictly CEO & active staff only)
+    match /supplier_transactions/{txnId} {
+      allow get: if isValidId(txnId) && isStaffOperator();
+      allow list: if isBootstrappedAdmin() || isActiveEmployee();
+
+      allow create: if isStaffOperator() &&
+                       isValidId(txnId) &&
+                       isValidSupplierTxn(incoming()) &&
+                       incoming().keys().hasAll([
+                         'supplierId', 'supplierName', 'txnType', 'amountInr',
+                         'paymentMode', 'recordedByUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'supplierId', 'supplierName', 'txnType', 'amountInr',
+                         'paymentMode', 'referenceNo', 'notes', 'recordedByUid',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update, delete: if false;
     }
   }
 }

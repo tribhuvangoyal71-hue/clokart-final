@@ -6,6 +6,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,13 +37,16 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DirectionsBike
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Factory
 import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Inventory
 import androidx.compose.material.icons.rounded.Key
@@ -50,6 +55,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Pin
 import androidx.compose.material.icons.rounded.ReceiptLong
@@ -59,6 +65,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Warehouse
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -81,10 +88,10 @@ import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -104,6 +111,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.auth.findActivity
@@ -124,13 +132,19 @@ import com.example.model.OrderReturnType
 import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
 import com.example.model.Product
+import com.example.model.RefundStatus
 import com.example.model.RiderOtpDispatchInfo
+import com.example.model.SalaryPaymentMode
+import com.example.model.SalaryPayout
 import com.example.model.StaffEmployee
 import com.example.model.StaffRole
 import com.example.model.StorePaymentSettings
 import com.example.model.VaultEntryCategory
+import com.example.model.WarehouseHub
 import com.example.security.AdminSecurityHelper
+import com.example.ui.components.CategoryVisualThumbnail
 import com.example.ui.components.ProductVisualArtwork
+import com.example.ui.components.ScreenGuideBanner
 import com.example.ui.components.copyTextToClipboard
 import com.example.ui.components.encodeUriToCompressedBase64
 import com.example.ui.components.formatInr
@@ -160,11 +174,14 @@ fun CeoAdminScreen(
     adminDeliveryRequestsState: UiState<List<DeliveryPartnerRequest>> = UiState.Loading,
     adminActivationOtps: Map<String, String> = emptyMap(),
     staffEmployeesState: UiState<List<StaffEmployee>> = UiState.Loading,
+    adminSalaryPayoutsState: UiState<List<SalaryPayout>> = UiState.Loading,
     codSettlementsState: UiState<List<CodSettlement>> = UiState.Loading,
     ceoSecretVaultState: UiState<List<DecryptedCeoSecret>> = UiState.Loading,
     adminLogsState: UiState<List<AdminActivityLog>> = UiState.Loading,
     merchantUpiSettings: StorePaymentSettings? = null,
     lastGeneratedRiderOtp: RiderOtpDispatchInfo? = null,
+    categoryImages: Map<String, String> = emptyMap(),
+    warehouses: List<WarehouseHub> = emptyList(),
     isBusy: Boolean,
     onBack: () -> Unit,
     onLoadConfig: () -> Unit,
@@ -182,6 +199,7 @@ fun CeoAdminScreen(
     onSaveProduct: (Product, () -> Unit) -> Unit,
     onDeleteProduct: (Product) -> Unit,
     onSeedCatalog: () -> Unit,
+    onSaveCategoryPhoto: (String, String, String) -> Unit = { _, _, _ -> },
     onUpdateOrderStatus: (Order, OrderStatus, String) -> Unit,
     onDispatchOrder: (Order, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
     onSaveDeliveryPartner: (String, String, String, String) -> Unit = { _, _, _, _ -> },
@@ -192,14 +210,23 @@ fun CeoAdminScreen(
     onUpdateRiderCodLimit: (DeliveryPartner, Double) -> Unit = { _, _ -> },
     onDeleteDeliveryPartner: (DeliveryPartner) -> Unit = {},
     onAssignOwnRider: (Order, DeliveryPartner, String, String) -> Unit = { _, _, _, _ -> },
-    onSaveStaffEmployee: (String, String, String, StaffRole) -> Unit = { _, _, _, _ -> },
+    onSaveStaffEmployee: (String, String, String, StaffRole, String) -> Unit = { _, _, _, _, _ -> },
     onToggleStaffEmployeeActive: (StaffEmployee) -> Unit = {},
     onDeleteStaffEmployee: (StaffEmployee) -> Unit = {},
+    onPayEmployeeSalary: (StaffEmployee, String, Double, Double, Double, SalaryPaymentMode, String, String, String, () -> Unit) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
     onVerifyCodSettlement: (CodSettlement, Boolean, String) -> Unit = { _, _, _ -> },
     onDismissGeneratedRiderOtp: () -> Unit = {},
     onOpenDeliveryApp: () -> Unit = {},
+    onOpenCustomersPage: () -> Unit = {},
+    onOpenCustomerPaymentsPage: () -> Unit = {},
+    onOpenEmployeesDirectory: () -> Unit = {},
+    onOpenSuppliersPage: () -> Unit = {},
+    onOpenWarehousesPage: () -> Unit = {},
+    onOpenRidersPage: () -> Unit = {},
+    onOpenAppGuide: () -> Unit = {},
     onSaveMerchantUpi: (String, String, String) -> Unit = { _, _, _ -> },
     onConfirmUpiPayment: (Order) -> Unit = {},
+    onProcessRefund: (Order, RefundStatus, Double, String, String, Boolean) -> Unit = { _, _, _, _, _, _ -> },
     onHandleReturn: (Order, String) -> Unit = { _, _ -> },
     onRestockCancelledOrder: (Order) -> Unit = {},
     onShowStatus: (String) -> Unit = {}
@@ -277,7 +304,7 @@ fun CeoAdminScreen(
                 }
                 else -> {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        TabRow(selectedTabIndex = selectedTab) {
+                        ScrollableTabRow(selectedTabIndex = selectedTab, edgePadding = 8.dp) {
                             Tab(
                                 selected = selectedTab == 0,
                                 onClick = { selectedTab = 0 },
@@ -295,13 +322,20 @@ fun CeoAdminScreen(
                             Tab(
                                 selected = selectedTab == 2,
                                 onClick = { selectedTab = 2 },
+                                text = { Text("Salary", maxLines = 1) },
+                                icon = { Icon(Icons.Rounded.Payments, contentDescription = null) },
+                                modifier = Modifier.testTag("ceo_tab_salary")
+                            )
+                            Tab(
+                                selected = selectedTab == 3,
+                                onClick = { selectedTab = 3 },
                                 text = { Text("Income", maxLines = 1) },
                                 icon = { Icon(Icons.Rounded.TrendingUp, contentDescription = null) },
                                 modifier = Modifier.testTag("ceo_tab_income")
                             )
                             Tab(
-                                selected = selectedTab == 3,
-                                onClick = { selectedTab = 3 },
+                                selected = selectedTab == 4,
+                                onClick = { selectedTab = 4 },
                                 text = { Text("Vault", maxLines = 1) },
                                 icon = { Icon(Icons.Rounded.Security, contentDescription = null) },
                                 modifier = Modifier.testTag("ceo_tab_vault")
@@ -311,6 +345,7 @@ fun CeoAdminScreen(
                         when (selectedTab) {
                             0 -> CeoInventoryTab(
                                 productsState = adminProductsState,
+                                categoryImages = categoryImages,
                                 isBusy = isBusy,
                                 onAddClick = {
                                     editingProduct = null
@@ -321,7 +356,9 @@ fun CeoAdminScreen(
                                     showProductEditor = true
                                 },
                                 onDeleteProduct = onDeleteProduct,
-                                onSeedCatalog = onSeedCatalog
+                                onSeedCatalog = onSeedCatalog,
+                                onSaveCategoryPhoto = onSaveCategoryPhoto,
+                                onShowStatus = onShowStatus
                             )
                             1 -> CeoOrdersTab(
                                 ordersState = adminOrdersState,
@@ -330,6 +367,7 @@ fun CeoAdminScreen(
                                 activationOtps = adminActivationOtps,
                                 staffEmployeesState = staffEmployeesState,
                                 codSettlementsState = codSettlementsState,
+                                warehouses = warehouses,
                                 lastGeneratedRiderOtp = lastGeneratedRiderOtp,
                                 isBusy = isBusy,
                                 onUpdateOrderStatus = onUpdateOrderStatus,
@@ -348,16 +386,31 @@ fun CeoAdminScreen(
                                 onVerifyCodSettlement = onVerifyCodSettlement,
                                 onDismissGeneratedRiderOtp = onDismissGeneratedRiderOtp,
                                 onOpenDeliveryApp = onOpenDeliveryApp,
+                                onOpenCustomersPage = onOpenCustomersPage,
+                                onOpenCustomerPaymentsPage = onOpenCustomerPaymentsPage,
+                                onOpenEmployeesDirectory = onOpenEmployeesDirectory,
+                                onOpenSuppliersPage = onOpenSuppliersPage,
+                                onOpenWarehousesPage = onOpenWarehousesPage,
+                                onOpenRidersPage = onOpenRidersPage,
+                                onOpenAppGuide = onOpenAppGuide,
                                 onConfirmUpiPayment = onConfirmUpiPayment,
+                                onProcessRefund = onProcessRefund,
                                 onHandleReturn = onHandleReturn,
                                 onRestockCancelledOrder = onRestockCancelledOrder,
                                 onShowStatus = onShowStatus
                             )
-                            2 -> CeoIncomeTab(
+                            2 -> CeoSalaryTab(
+                                staffEmployeesState = staffEmployeesState,
+                                salaryPayoutsState = adminSalaryPayoutsState,
+                                isBusy = isBusy,
+                                onPaySalary = onPayEmployeeSalary,
+                                onShowStatus = onShowStatus
+                            )
+                            3 -> CeoIncomeTab(
                                 ordersState = adminOrdersState,
                                 productsState = adminProductsState
                             )
-                            3 -> CeoSecurityTab(
+                            4 -> CeoSecurityTab(
                                 productsState = adminProductsState,
                                 ordersState = adminOrdersState,
                                 adminLogsState = adminLogsState,
@@ -707,13 +760,39 @@ private fun CeoSecurityGateScreen(
 @Composable
 private fun CeoInventoryTab(
     productsState: UiState<List<Product>>,
+    categoryImages: Map<String, String>,
     isBusy: Boolean,
     onAddClick: () -> Unit,
     onEditProduct: (Product) -> Unit,
     onDeleteProduct: (Product) -> Unit,
-    onSeedCatalog: () -> Unit
+    onSeedCatalog: () -> Unit,
+    onSaveCategoryPhoto: (String, String, String) -> Unit,
+    onShowStatus: (String) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var selectedCategoryFilter by remember { mutableStateOf("ALL") }
+    var editingCategoryId by remember { mutableStateOf(ClokartCatalog.categories.first().id) }
+    var processingCatPhoto by remember { mutableStateOf(false) }
+
+    val categoryPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            processingCatPhoto = true
+            scope.launch {
+                val encoded = withContext(Dispatchers.IO) {
+                    encodeUriToCompressedBase64(context, uri, targetMax = 360, maxBytes = 110_000)
+                }
+                processingCatPhoto = false
+                if (encoded != null) {
+                    onSaveCategoryPhoto(editingCategoryId, encoded, "")
+                } else {
+                    onShowStatus("Could not process category image. Please pick another picture.")
+                }
+            }
+        }
+    }
 
     when (productsState) {
         is UiState.Loading -> {
@@ -738,6 +817,17 @@ private fun CeoInventoryTab(
                 contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 88.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                item {
+                    ScreenGuideBanner(
+                        title = "How to Add Multi-Angle Photos & Category Pictures",
+                        steps = listOf(
+                            "Category Photo Card: Select any category below and tap 'Upload Category Picture' so customers see your custom photo in the left vertical category list.",
+                            "Multi-Angle Product Photos: Tap '+ Add Product' (or Edit icon on any product) -> add 1 Cover photo + up to 4 real angle photos from your phone gallery."
+                        ),
+                        testTag = "ceo_stock_guide"
+                    )
+                }
+
                 item {
                     Card(
                         shape = RoundedCornerShape(18.dp),
@@ -771,6 +861,91 @@ private fun CeoInventoryTab(
                                     Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Load Starter")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    val activeEditCat = ClokartCatalog.categoryById(editingCategoryId)
+                    val existingCatPhoto = categoryImages[editingCategoryId].orEmpty()
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Category Pictures (Left Vertical Rail & Home)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(ClokartCatalog.categories) { cat ->
+                                    val hasPhoto = !categoryImages[cat.id].isNullOrBlank()
+                                    FilterChip(
+                                        selected = editingCategoryId == cat.id,
+                                        onClick = { editingCategoryId = cat.id },
+                                        label = {
+                                            Text(if (hasPhoto) "${cat.shortTitle} ★" else cat.shortTitle)
+                                        },
+                                        modifier = Modifier.testTag("ceo_cat_photo_chip_${cat.id}")
+                                    )
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                CategoryVisualThumbnail(
+                                    category = activeEditCat,
+                                    customImageBase64 = existingCatPhoto,
+                                    sizeDp = 56,
+                                    iconSizeDp = 26
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = activeEditCat.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = {
+                                                categoryPhotoPicker.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                )
+                                            },
+                                            enabled = !isBusy && !processingCatPhoto,
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.testTag("ceo_upload_category_photo_button")
+                                        ) {
+                                            Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                if (processingCatPhoto) "Saving..."
+                                                else if (existingCatPhoto.isNotBlank()) "Change Picture" else "Upload Picture",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                        if (existingCatPhoto.isNotBlank()) {
+                                            OutlinedButton(
+                                                onClick = { onSaveCategoryPhoto(editingCategoryId, "", "") },
+                                                enabled = !isBusy && !processingCatPhoto,
+                                                shape = RoundedCornerShape(10.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                Text("Reset", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -852,6 +1027,7 @@ private fun CeoInventoryTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CeoOrdersTab(
     ordersState: UiState<List<Order>>,
@@ -860,6 +1036,7 @@ private fun CeoOrdersTab(
     activationOtps: Map<String, String>,
     staffEmployeesState: UiState<List<StaffEmployee>>,
     codSettlementsState: UiState<List<CodSettlement>>,
+    warehouses: List<WarehouseHub>,
     lastGeneratedRiderOtp: RiderOtpDispatchInfo?,
     isBusy: Boolean,
     onUpdateOrderStatus: (Order, OrderStatus, String) -> Unit,
@@ -872,13 +1049,21 @@ private fun CeoOrdersTab(
     onUpdateRiderCodLimit: (DeliveryPartner, Double) -> Unit,
     onDeleteDeliveryPartner: (DeliveryPartner) -> Unit,
     onAssignOwnRider: (Order, DeliveryPartner, String, String) -> Unit,
-    onSaveStaffEmployee: (String, String, String, StaffRole) -> Unit,
+    onSaveStaffEmployee: (String, String, String, StaffRole, String) -> Unit,
     onToggleStaffEmployeeActive: (StaffEmployee) -> Unit,
     onDeleteStaffEmployee: (StaffEmployee) -> Unit,
     onVerifyCodSettlement: (CodSettlement, Boolean, String) -> Unit,
     onDismissGeneratedRiderOtp: () -> Unit,
     onOpenDeliveryApp: () -> Unit,
+    onOpenCustomersPage: () -> Unit,
+    onOpenCustomerPaymentsPage: () -> Unit,
+    onOpenEmployeesDirectory: () -> Unit,
+    onOpenSuppliersPage: () -> Unit,
+    onOpenWarehousesPage: () -> Unit,
+    onOpenRidersPage: () -> Unit,
+    onOpenAppGuide: () -> Unit,
     onConfirmUpiPayment: (Order) -> Unit,
+    onProcessRefund: (Order, RefundStatus, Double, String, String, Boolean) -> Unit,
     onHandleReturn: (Order, String) -> Unit,
     onRestockCancelledOrder: (Order) -> Unit,
     onShowStatus: (String) -> Unit
@@ -886,6 +1071,7 @@ private fun CeoOrdersTab(
     val context = LocalContext.current
     var selectedFilter by remember { mutableStateOf("ALL") }
     var dispatchTargetOrder by remember { mutableStateOf<Order?>(null) }
+    var refundTargetOrder by remember { mutableStateOf<Order?>(null) }
     var showAddRiderDialog by remember { mutableStateOf(false) }
     var rejectTargetRequest by remember { mutableStateOf<DeliveryPartnerRequest?>(null) }
 
@@ -924,6 +1110,15 @@ private fun CeoOrdersTab(
             }
             val shippedCount = remember(orders) { orders.count { OrderStatus.fromRaw(it.status) == OrderStatus.SHIPPED } }
             val returnsCount = remember(orders) { orders.count { OrderStatus.fromRaw(it.status).isReturnLifecycle() } }
+            val refundsCount = remember(orders) {
+                orders.count {
+                    it.paymentMethod == PaymentMethod.ONLINE.name &&
+                        (it.status == OrderStatus.CANCELLED.name ||
+                            (it.refundStatus.isNotBlank() &&
+                                it.refundStatus != RefundStatus.NONE.name &&
+                                it.refundStatus != RefundStatus.NOT_REQUIRED.name))
+                }
+            }
             val deliveredCount = remember(orders) { orders.count { OrderStatus.fromRaw(it.status) == OrderStatus.DELIVERED } }
 
             val filteredOrders = remember(orders, selectedFilter) {
@@ -935,6 +1130,13 @@ private fun CeoOrdersTab(
                     }
                     "SHIPPED" -> orders.filter { OrderStatus.fromRaw(it.status) == OrderStatus.SHIPPED }
                     "RETURNS" -> orders.filter { OrderStatus.fromRaw(it.status).isReturnLifecycle() }
+                    "REFUNDS" -> orders.filter {
+                        it.paymentMethod == PaymentMethod.ONLINE.name &&
+                            (it.status == OrderStatus.CANCELLED.name ||
+                                (it.refundStatus.isNotBlank() &&
+                                    it.refundStatus != RefundStatus.NONE.name &&
+                                    it.refundStatus != RefundStatus.NOT_REQUIRED.name))
+                    }
                     "DELIVERED" -> orders.filter { OrderStatus.fromRaw(it.status) == OrderStatus.DELIVERED }
                     else -> orders
                 }
@@ -945,6 +1147,97 @@ private fun CeoOrdersTab(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Separate Private Operations Pages (CEO & Staff Only)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Open dedicated full-screen pages for clean management — hidden from customers.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onOpenCustomersPage,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("ceo_nav_customers")
+                                ) {
+                                    Icon(Icons.Rounded.People, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Customers")
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenCustomerPaymentsPage,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("ceo_nav_customer_payments")
+                                ) {
+                                    Icon(Icons.Rounded.Payments, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Customer Payments & Refunds")
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenEmployeesDirectory,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("ceo_nav_employees")
+                                ) {
+                                    Icon(Icons.Rounded.Badge, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Employees & Salary")
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenSuppliersPage,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("ceo_nav_suppliers")
+                                ) {
+                                    Icon(Icons.Rounded.Factory, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Suppliers")
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenWarehousesPage,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("ceo_nav_warehouses")
+                                ) {
+                                    Icon(Icons.Rounded.Warehouse, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Warehouses")
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenRidersPage,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("ceo_nav_riders")
+                                ) {
+                                    Icon(Icons.Rounded.DirectionsBike, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Delivery Riders")
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenAppGuide,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("ceo_nav_app_guide")
+                                ) {
+                                    Icon(Icons.Rounded.HelpOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("App Guide")
+                                }
+                            }
+                        }
+                    }
+                }
+
                 item {
                     OwnDeliveryFleetCard(
                         riders = riders,
@@ -989,6 +1282,7 @@ private fun CeoOrdersTab(
                             val filterOptions = listOf(
                                 "ALL" to "All (${orders.size})",
                                 "UPI_PENDING" to "Verify UPI ($upiPendingCount)",
+                                "REFUNDS" to "Refunds ($refundsCount)",
                                 "TO_PACK" to "To Pack ($toPackCount)",
                                 "SHIPPED" to "Shipped ($shippedCount)",
                                 "RETURNS" to "Returns ($returnsCount)",
@@ -1329,6 +1623,20 @@ private fun CeoOrdersTab(
                                     Text("Restock Cancelled Items")
                                 }
                             }
+
+                            if (order.paymentMethod == PaymentMethod.ONLINE.name &&
+                                (status == OrderStatus.CANCELLED ||
+                                    (order.refundStatus.isNotBlank() &&
+                                        order.refundStatus != RefundStatus.NONE.name &&
+                                        order.refundStatus != RefundStatus.NOT_REQUIRED.name))
+                            ) {
+                                CeoOrderRefundCard(
+                                    order = order,
+                                    isBusy = isBusy,
+                                    onOpenProcessDialog = { refundTargetOrder = order },
+                                    onShowStatus = onShowStatus
+                                )
+                            }
                         }
                     }
                 }
@@ -1336,11 +1644,25 @@ private fun CeoOrdersTab(
         }
     }
 
+    val targetRefundOrder = refundTargetOrder
+    if (targetRefundOrder != null) {
+        CeoProcessRefundDialog(
+            order = targetRefundOrder,
+            isBusy = isBusy,
+            onDismiss = { refundTargetOrder = null },
+            onSubmit = { targetStatus, amount, txnRef, note, restock ->
+                onProcessRefund(targetRefundOrder, targetStatus, amount, txnRef, note, restock)
+                refundTargetOrder = null
+            }
+        )
+    }
+
     val targetOrder = dispatchTargetOrder
     if (targetOrder != null) {
         DispatchOrderDialog(
             order = targetOrder,
             riders = riders,
+            warehouses = warehouses,
             isBusy = isBusy,
             onDismiss = { dispatchTargetOrder = null },
             onShowStatus = onShowStatus,
@@ -1681,6 +2003,7 @@ private fun AddDeliveryPartnerDialog(
 private fun DispatchOrderDialog(
     order: Order,
     riders: List<DeliveryPartner>,
+    warehouses: List<WarehouseHub> = emptyList(),
     isBusy: Boolean,
     onDismiss: () -> Unit,
     onShowStatus: (String) -> Unit,
@@ -1690,6 +2013,7 @@ private fun DispatchOrderDialog(
 ) {
     val context = LocalContext.current
     val activeRiders = remember(riders) { riders.filter { it.active } }
+    val activeHubs = remember(warehouses) { warehouses.filter { it.active } }
     var useOwnFleet by remember(order.id) {
         mutableStateOf(
             order.assignedRiderEmail.isNotBlank() ||
@@ -1855,6 +2179,25 @@ private fun DispatchOrderDialog(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
+                            }
+                        }
+                        if (activeHubs.isNotEmpty()) {
+                            Text(
+                                text = "1-Tap Saved Pickup Warehouse:",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                activeHubs.forEach { hub ->
+                                    val hubFull = "${hub.name}: ${hub.formattedAddress()}"
+                                    FilterChip(
+                                        selected = pickupHub == hubFull,
+                                        onClick = { pickupHub = hubFull },
+                                        label = { Text(hub.name) }
+                                    )
+                                }
                             }
                         }
                         OutlinedTextField(
@@ -2083,6 +2426,17 @@ private fun CeoIncomeTab(
                     .sumOf { it.totalInr }
             }
             val totalDiscountsGiven = remember(activeOrders) { activeOrders.sumOf { it.discountInr } }
+            val totalRefundedInr = remember(allOrders) {
+                allOrders.filter {
+                    it.refundStatus == RefundStatus.REFUND_COMPLETED.name || it.paymentStatus == "REFUNDED"
+                }.sumOf { if (it.refundAmountInr > 0.0) it.refundAmountInr else it.totalInr }
+            }
+            val pendingRefundsCount = remember(allOrders) {
+                allOrders.count {
+                    it.refundStatus == RefundStatus.REFUND_REQUESTED.name ||
+                        it.refundStatus == RefundStatus.REFUND_PROCESSING.name
+                }
+            }
             val unitsSold = remember(activeOrders) {
                 activeOrders.sumOf { order -> order.items.sumOf { it.quantity } }
             }
@@ -2262,6 +2616,10 @@ private fun CeoIncomeTab(
                             StatCard("Units Sold", unitsSold.toString(), Modifier.weight(1f))
                             StatCard("Live Products", products.count { it.active }.toString(), Modifier.weight(1f))
                             StatCard("Discounts", formatInr(totalDiscountsGiven), Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            StatCard("Refunds Settled", formatInr(totalRefundedInr), Modifier.weight(1f))
+                            StatCard("Pending Refunds", "$pendingRefundsCount", Modifier.weight(1f))
                         }
                     }
                 }
@@ -3089,6 +3447,7 @@ private fun ProductEditorDialog(
     var featured by remember { mutableStateOf(initialProduct?.featured ?: false) }
     var active by remember { mutableStateOf(initialProduct?.active ?: true) }
     var imageBase64 by remember { mutableStateOf(initialProduct?.imageBase64 ?: "") }
+    var galleryImages by remember { mutableStateOf(initialProduct?.galleryImages ?: emptyList()) }
     var isProcessingImage by remember { mutableStateOf(false) }
     var imageError by remember { mutableStateOf<String?>(null) }
     var categoryDropdownExpanded by remember { mutableStateOf(false) }
@@ -3115,6 +3474,28 @@ private fun ProductEditorDialog(
         }
     }
 
+    val multiAnglePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 4)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            isProcessingImage = true
+            imageError = null
+            scope.launch {
+                val encodedList = withContext(Dispatchers.IO) {
+                    uris.mapNotNull { uri ->
+                        encodeUriToCompressedBase64(context, uri, targetMax = 440, maxBytes = 85_000)
+                    }
+                }
+                if (encodedList.isNotEmpty()) {
+                    galleryImages = (galleryImages + encodedList).distinct().take(4)
+                } else {
+                    imageError = "Could not process selected angle photos."
+                }
+                isProcessingImage = false
+            }
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initialProduct == null) "Add New Product" else "Edit Product & Price") },
@@ -3130,81 +3511,159 @@ private fun ProductEditorDialog(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        ProductVisualArtwork(
-                            categoryId = selectedCategoryId,
-                            imageBase64 = imageBase64,
-                            modifier = Modifier
-                                .size(76.dp)
-                                .clip(RoundedCornerShape(14.dp)),
-                            iconSizeDp = 30
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            ProductVisualArtwork(
+                                categoryId = selectedCategoryId,
+                                imageBase64 = imageBase64,
+                                modifier = Modifier
+                                    .size(76.dp)
+                                    .clip(RoundedCornerShape(14.dp)),
+                                iconSizeDp = 30
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (imageBase64.isNotBlank()) "Main Cover Photo Added" else "Main Product Picture",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            photoPickerLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        },
+                                        enabled = !isProcessingImage && !isBusy,
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.testTag("editor_upload_photo_button")
+                                    ) {
+                                        if (isProcessingImage) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.AddPhotoAlternate,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (imageBase64.isNotBlank()) "Change Cover" else "Upload Cover")
+                                    }
+                                    if (imageBase64.isNotBlank()) {
+                                        IconButton(
+                                            onClick = { imageBase64 = "" },
+                                            enabled = !isProcessingImage && !isBusy,
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("editor_remove_photo_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Remove cover photo",
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider()
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = if (imageBase64.isNotBlank()) "Product Photo Added" else "Product Picture",
-                                style = MaterialTheme.typography.titleSmall,
+                                text = "Extra Angle Photos (${galleryImages.size}/4)",
+                                style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold
                             )
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            OutlinedButton(
+                                onClick = {
+                                    multiAnglePickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                enabled = !isProcessingImage && !isBusy && galleryImages.size < 4,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("editor_add_angle_photos_button")
                             ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        photoPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Add Angles", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+
+                        if (galleryImages.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(galleryImages.size) { index ->
+                                    val angleB64 = galleryImages[index]
+                                    Box {
+                                        ProductVisualArtwork(
+                                            categoryId = selectedCategoryId,
+                                            imageBase64 = angleB64,
+                                            modifier = Modifier
+                                                .size(64.dp)
+                                                .clip(RoundedCornerShape(10.dp)),
+                                            iconSizeDp = 22
                                         )
-                                    },
-                                    enabled = !isProcessingImage && !isBusy,
-                                    shape = RoundedCornerShape(12.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.testTag("editor_upload_photo_button")
-                                ) {
-                                    if (isProcessingImage) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            strokeWidth = 2.dp
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Rounded.AddPhotoAlternate,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (imageBase64.isNotBlank()) "Change Photo" else "Upload Picture")
-                                }
-                                if (imageBase64.isNotBlank()) {
-                                    IconButton(
-                                        onClick = { imageBase64 = "" },
-                                        enabled = !isProcessingImage && !isBusy,
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .testTag("editor_remove_photo_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Remove photo",
-                                            tint = MaterialTheme.colorScheme.error
-                                        )
+                                        IconButton(
+                                            onClick = {
+                                                galleryImages = galleryImages.toMutableList().also { it.removeAt(index) }
+                                            },
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(48.dp)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = MaterialTheme.colorScheme.errorContainer
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Remove angle photo ${index + 1}",
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.padding(3.dp).size(12.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
-                            if (imageError != null) {
-                                Text(
-                                    text = imageError!!,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
+                        } else {
+                            Text(
+                                text = "Add up to 4 real angle photos (front, back, side, fabric close-up) so customers can swipe before buying.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (imageError != null) {
+                            Text(
+                                text = imageError!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
                         }
                     }
                 }
@@ -3353,6 +3812,7 @@ private fun ProductEditorDialog(
                             featured = featured,
                             imageKey = selectedCategoryId,
                             imageBase64 = imageBase64,
+                            galleryImages = galleryImages,
                             createdBy = initialProduct?.createdBy ?: ""
                         )
                     )

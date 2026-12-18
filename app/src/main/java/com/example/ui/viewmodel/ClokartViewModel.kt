@@ -7,11 +7,13 @@ import com.example.data.ClokartRepository
 import com.example.model.AdminActivityLog
 import com.example.model.AdminSecurityConfig
 import com.example.model.CartItem
+import com.example.model.CategorySetting
 import com.example.model.CeoSecretEntry
 import com.example.model.ClokartCourierCatalog
 import com.example.model.ClokartPromotions
 import com.example.model.CodPaymentMode
 import com.example.model.CodSettlement
+import com.example.model.CustomerPaymentRecord
 import com.example.model.DecryptedCeoSecret
 import com.example.model.DeliveryPartner
 import com.example.model.DeliveryPartnerRequest
@@ -22,12 +24,21 @@ import com.example.model.OrderReturnType
 import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
 import com.example.model.Product
+import com.example.model.RefundStatus
 import com.example.model.RiderOtpDispatchInfo
+import com.example.model.SalaryEntryType
+import com.example.model.SalaryPaymentMode
+import com.example.model.SalaryPayout
 import com.example.model.StaffEmployee
 import com.example.model.StaffRole
 import com.example.model.StorePaymentSettings
+import com.example.model.Supplier
+import com.example.model.SupplierPaymentMode
+import com.example.model.SupplierTransaction
+import com.example.model.SupplierTransactionType
 import com.example.model.UserProfile
 import com.example.model.VaultEntryCategory
+import com.example.model.WarehouseHub
 import com.example.security.AdminSecurityHelper
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -107,6 +118,27 @@ class ClokartViewModel(
         repository.observeActiveProducts()
             .asUiState("Failed to load Trivokart products")
 
+    val categorySettingsState: StateFlow<List<CategorySetting>> =
+        repository.observeCategorySettings()
+            .catch { emit(emptyList()) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyList()
+            )
+
+    val categoryImagesMap: StateFlow<Map<String, String>> =
+        categorySettingsState
+            .map { list ->
+                list.filter { it.imageBase64.isNotBlank() }
+                    .associate { it.categoryId to it.imageBase64 }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyMap()
+            )
+
     val userProfileState: StateFlow<UiState<UserProfile?>> =
         repository.observeUserProfile(currentUserId)
             .asUiState("Failed to load customer profile")
@@ -127,6 +159,90 @@ class ClokartViewModel(
     val customerOrdersState: StateFlow<UiState<List<Order>>> =
         repository.observeCustomerOrders(currentUserId)
             .asUiState("Failed to load your orders")
+
+    val customerPaymentHistoryState: StateFlow<UiState<List<CustomerPaymentRecord>>> =
+        combine(
+            repository.observeCustomerPaymentHistory(currentUserId).catch { emit(emptyList()) },
+            customerOrdersState
+        ) { ledgerRecords, ordersState ->
+            when (ordersState) {
+                is UiState.Loading -> if (ledgerRecords.isNotEmpty()) {
+                    UiState.Success(ledgerRecords)
+                } else {
+                    UiState.Loading
+                }
+                is UiState.Error -> if (ledgerRecords.isNotEmpty()) {
+                    UiState.Success(ledgerRecords)
+                } else {
+                    UiState.Error(ordersState.message)
+                }
+                is UiState.Success -> {
+                    val orderById = ordersState.data.associateBy { it.id }
+                    val merged = linkedMapOf<String, CustomerPaymentRecord>()
+
+                    ledgerRecords.forEach { rec ->
+                        val liveOrder = orderById[rec.orderId]
+                        if (liveOrder != null) {
+                            merged[rec.orderId] = rec.copy(
+                                paymentStatus = liveOrder.paymentStatus,
+                                orderStatus = liveOrder.status,
+                                cancelReason = rec.cancelReason.ifBlank { liveOrder.cancelReason },
+                                refundStatus = liveOrder.refundStatus.ifBlank { rec.refundStatus },
+                                refundAmountInr = if (liveOrder.refundAmountInr > 0.0) liveOrder.refundAmountInr else rec.refundAmountInr,
+                                refundUpiId = liveOrder.refundUpiId.ifBlank { rec.refundUpiId },
+                                refundTxnRef = liveOrder.refundTxnRef.ifBlank { rec.refundTxnRef },
+                                refundNote = liveOrder.refundNote.ifBlank { rec.refundNote }
+                            )
+                        } else {
+                            merged[rec.orderId] = rec
+                        }
+                    }
+
+                    ordersState.data.forEach { order ->
+                        if (order.id !in merged) {
+                            val firstItem = order.items.firstOrNull()?.productName.orEmpty().ifBlank { "Trivokart Order" }
+                            val extra = (order.items.size - 1).coerceAtLeast(0)
+                            val title = if (extra > 0) "$firstItem + $extra more" else firstItem
+                            merged[order.id] = CustomerPaymentRecord(
+                                id = order.id,
+                                userId = order.userId,
+                                orderId = order.id,
+                                orderShortId = order.id.takeLast(6).uppercase(),
+                                title = title,
+                                paymentMethod = order.paymentMethod,
+                                paymentStatus = order.paymentStatus,
+                                paymentChannel = order.paymentChannel.ifBlank {
+                                    if (order.paymentMethod == PaymentMethod.ONLINE.name) "UPI App" else "Cash on Delivery"
+                                },
+                                merchantUpiId = order.merchantUpiId,
+                                upiTxnRef = order.upiTxnRef,
+                                paymentRef = order.paymentRef,
+                                amountInr = order.totalInr,
+                                orderStatus = order.status,
+                                cancelReason = order.cancelReason,
+                                refundStatus = order.refundStatus.ifBlank { RefundStatus.NONE.name },
+                                refundAmountInr = order.refundAmountInr,
+                                refundUpiId = order.refundUpiId,
+                                refundTxnRef = order.refundTxnRef,
+                                refundNote = order.refundNote,
+                                createdAt = order.createdAt,
+                                updatedAt = order.updatedAt
+                            )
+                        }
+                    }
+
+                    UiState.Success(
+                        merged.values.sortedByDescending {
+                            it.createdAt?.seconds ?: 0L
+                        }
+                    )
+                }
+            }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading
+        )
 
     val customerDeliveryOtps: StateFlow<Map<String, String>> =
         repository.observeCustomerDeliveryOtps(currentUserId)
@@ -359,6 +475,132 @@ class ClokartViewModel(
                         .catch { error -> emit(unwrapStreamError(error, "Failed to load authorized staff")) }
                 } else {
                     flowOf(UiState.Loading)
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
+    val staffDirectoryState: StateFlow<UiState<List<StaffEmployee>>> =
+        canOperateFleet
+            .flatMapLatest { allowed ->
+                if (allowed) {
+                    repository.observeAllStaffEmployees()
+                        .map<List<StaffEmployee>, UiState<List<StaffEmployee>>> { UiState.Success(it) }
+                        .catch { error -> emit(unwrapStreamError(error, "Failed to load office team directory")) }
+                } else {
+                    flowOf(UiState.Loading)
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
+    // Strictly Separate Staff-Only Customer Directory (zero customer access)
+    val staffCustomersState: StateFlow<UiState<List<UserProfile>>> =
+        canOperateFleet
+            .flatMapLatest { allowed ->
+                if (allowed) {
+                    repository.observeAllCustomersForStaff()
+                        .map<List<UserProfile>, UiState<List<UserProfile>>> { UiState.Success(it) }
+                        .catch { error -> emit(unwrapStreamError(error, "Failed to load customer directory")) }
+                } else {
+                    flowOf(UiState.Loading)
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
+    // Warehouse Pickup Hubs (CEO/Staff + Approved Riders ONLY; NEVER exposed to customers)
+    val warehousesState: StateFlow<UiState<List<WarehouseHub>>> =
+        combine(canOperateFleet, myRiderProfile) { staffAllowed, rider ->
+            staffAllowed || (rider != null && rider.active)
+        }
+            .flatMapLatest { allowed ->
+                if (allowed) {
+                    repository.observeWarehouses()
+                        .map<List<WarehouseHub>, UiState<List<WarehouseHub>>> { UiState.Success(it) }
+                        .catch { error -> emit(unwrapStreamError(error, "Failed to load warehouse hubs")) }
+                } else {
+                    flowOf(UiState.Success(emptyList()))
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
+    // Suppliers & Supplier Bills/Payments/Receipts Ledger (strictly CEO & active staff ONLY)
+    val suppliersState: StateFlow<UiState<List<Supplier>>> =
+        canOperateFleet
+            .flatMapLatest { allowed ->
+                if (allowed) {
+                    repository.observeSuppliers()
+                        .map<List<Supplier>, UiState<List<Supplier>>> { UiState.Success(it) }
+                        .catch { error -> emit(unwrapStreamError(error, "Failed to load suppliers")) }
+                } else {
+                    flowOf(UiState.Loading)
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
+    val supplierTransactionsState: StateFlow<UiState<List<SupplierTransaction>>> =
+        canOperateFleet
+            .flatMapLatest { allowed ->
+                if (allowed) {
+                    repository.observeSupplierTransactions()
+                        .map<List<SupplierTransaction>, UiState<List<SupplierTransaction>>> { UiState.Success(it) }
+                        .catch { error -> emit(unwrapStreamError(error, "Failed to load supplier payments")) }
+                } else {
+                    flowOf(UiState.Loading)
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
+    // Strictly Separate CEO Employee Salary Payout History (zero customer access)
+    val adminSalaryPayoutsState: StateFlow<UiState<List<SalaryPayout>>> =
+        _ceoVaultUnlocked
+            .flatMapLatest { unlocked ->
+                if (isFounderAccount && unlocked) {
+                    repository.observeAllSalaryPayouts()
+                        .map<List<SalaryPayout>, UiState<List<SalaryPayout>>> { UiState.Success(it) }
+                        .catch { error -> emit(unwrapStreamError(error, "Failed to load employee salary history")) }
+                } else {
+                    flowOf(UiState.Loading)
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = UiState.Loading
+            )
+
+    // Strictly Separate Logged-In Employee's Own Salary History
+    val mySalaryPayoutsState: StateFlow<UiState<List<SalaryPayout>>> =
+        myStaffProfile
+            .flatMapLatest { staff ->
+                if (staff != null && staff.active && isEmailVerified && currentUserEmail.isNotBlank()) {
+                    repository.observeMySalaryPayouts(currentUserEmail)
+                        .map<List<SalaryPayout>, UiState<List<SalaryPayout>>> { UiState.Success(it) }
+                        .catch { error -> emit(unwrapStreamError(error, "Failed to load your salary payouts")) }
+                } else {
+                    flowOf(UiState.Success(emptyList()))
                 }
             }
             .stateIn(
@@ -951,6 +1193,15 @@ class ClokartViewModel(
             }
             val paymentRef = if (isOnline) "UTR-${effectiveUpiRef.take(76)}" else "COD-PAY-ON-DELIVERY"
 
+            val channelLabel = if (isOnline) {
+                onlineChannel.trim().ifBlank { "UPI App" }.take(40)
+            } else {
+                "Cash on Delivery"
+            }
+            val merchantUpiSnapshot = if (isOnline) {
+                merchantUpiSettings.value?.upiId?.trim().orEmpty()
+            } else ""
+
             val order = Order(
                 userId = currentUserId,
                 customerName = profile.fullName.trim(),
@@ -960,6 +1211,8 @@ class ClokartViewModel(
                 paymentStatus = paymentStatus,
                 paymentRef = paymentRef,
                 upiTxnRef = effectiveUpiRef,
+                merchantUpiId = merchantUpiSnapshot,
+                paymentChannel = channelLabel,
                 subtotalInr = pricing.subtotalInr,
                 deliveryFeeInr = pricing.deliveryFeeInr,
                 discountInr = pricing.discountInr,
@@ -988,7 +1241,7 @@ class ClokartViewModel(
                 .onSuccess { orderId ->
                     _appliedCouponCode.value = ""
                     _lastPlacedOrderId.value = orderId
-                    _statusBanner.value = "Order placed & stock reserved!"
+                    _statusBanner.value = "Order placed & recorded in Payment History!"
                     onOrderCreated(orderId)
                 }
                 .onFailure { err ->
@@ -998,12 +1251,76 @@ class ClokartViewModel(
         }
     }
 
-    fun cancelOrder(orderId: String) {
+    fun cancelOrder(
+        order: Order,
+        cancelReason: String = "Cancelled by customer",
+        refundUpiId: String = ""
+    ) {
         viewModelScope.launch {
             _isBusy.value = true
-            repository.cancelCustomerOrder(orderId)
-                .onSuccess { _statusBanner.value = "Order cancelled." }
+            repository.cancelCustomerOrder(order, cancelReason, refundUpiId)
+                .onSuccess {
+                    _statusBanner.value = if (order.paymentMethod == PaymentMethod.ONLINE.name && refundUpiId.isNotBlank()) {
+                        "Order cancelled & refund request sent for ₹${order.totalInr.toInt()}!"
+                    } else {
+                        "Order cancelled."
+                    }
+                }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Unable to cancel order" }
+            _isBusy.value = false
+        }
+    }
+
+    fun requestCancellationRefund(order: Order, refundUpiId: String, note: String = "") {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.submitPostCancellationRefundRequest(order, refundUpiId, note)
+                .onSuccess {
+                    _statusBanner.value = "Refund request submitted! Track status in Payment History or My Orders."
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.message ?: "Could not submit refund request"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminProcessRefund(
+        order: Order,
+        targetRefundStatus: RefundStatus,
+        refundAmountInr: Double,
+        refundTxnRef: String,
+        refundNote: String,
+        alsoRestock: Boolean
+    ) {
+        if (!isFounderAccount) {
+            _statusBanner.value = "Only CEO Tribhuvan Goyal can issue or settle customer refunds."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.adminProcessOrderRefund(
+                order = order,
+                targetRefundStatus = targetRefundStatus,
+                refundAmountInr = refundAmountInr,
+                refundTxnRef = refundTxnRef,
+                refundNote = refundNote,
+                alsoRestock = alsoRestock
+            )
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "ORDER_${targetRefundStatus.name}",
+                        targetId = order.id,
+                        summary = "${targetRefundStatus.label} ₹${refundAmountInr.toInt()} for #${order.id.takeLast(6).uppercase()}${if (refundTxnRef.isNotBlank()) " (UTR: $refundTxnRef)" else ""}"
+                    )
+                    _statusBanner.value = when (targetRefundStatus) {
+                        RefundStatus.REFUND_COMPLETED -> "₹${refundAmountInr.toInt()} refunded & Customer Payment History updated!"
+                        RefundStatus.REFUND_PROCESSING -> "Refund marked Processing for customer."
+                        RefundStatus.REFUND_DECLINED -> "Refund request marked Declined."
+                        else -> "Refund updated."
+                    }
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to update refund" }
             _isBusy.value = false
         }
     }
@@ -1594,22 +1911,36 @@ class ClokartViewModel(
         email: String,
         phone: String,
         role: StaffRole,
-        active: Boolean = true
+        active: Boolean = true,
+        upiId: String = "",
+        photoBase64: String = "",
+        monthlySalaryInr: Double = 0.0,
+        departmentNote: String = ""
     ) {
         if (!isFounderAccount) {
-            _statusBanner.value = "Only Founder Tribhuvan Goyal can add or remove authorized employees."
+            _statusBanner.value = "Only Founder Tribhuvan Goyal can add or update authorized employees."
             return
         }
         viewModelScope.launch {
             _isBusy.value = true
-            repository.saveStaffEmployee(name, email, phone, role, active)
+            repository.saveStaffEmployee(
+                name = name,
+                email = email,
+                phone = phone,
+                role = role,
+                active = active,
+                upiId = upiId,
+                photoBase64 = photoBase64,
+                monthlySalaryInr = monthlySalaryInr,
+                departmentNote = departmentNote
+            )
                 .onSuccess {
                     repository.recordAdminLog(
                         actionType = "EMPLOYEE_SAVED",
                         targetId = email.trim().lowercase(),
                         summary = "Authorized employee ${name.trim()} (${email.trim().lowercase()}) as ${role.label}"
                     )
-                    _statusBanner.value = "${name.trim()} authorized as ${role.label}!"
+                    _statusBanner.value = "${name.trim()} saved in Office Employee Directory!"
                 }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Failed to save employee" }
             _isBusy.value = false
@@ -1626,7 +1957,11 @@ class ClokartViewModel(
                 email = employee.email,
                 phone = employee.phone,
                 role = StaffRole.fromRaw(employee.role),
-                active = nextActive
+                active = nextActive,
+                upiId = employee.upiId,
+                photoBase64 = employee.photoBase64,
+                monthlySalaryInr = employee.monthlySalaryInr,
+                departmentNote = employee.departmentNote
             )
                 .onSuccess {
                     repository.recordAdminLog(
@@ -1659,14 +1994,71 @@ class ClokartViewModel(
         }
     }
 
+    fun adminPayEmployeeSalary(
+        employee: StaffEmployee,
+        salaryMonth: String,
+        baseSalaryInr: Double,
+        bonusInr: Double,
+        deductionInr: Double,
+        paymentMode: SalaryPaymentMode,
+        transactionRef: String,
+        employeeUpiId: String,
+        notes: String,
+        entryType: SalaryEntryType = SalaryEntryType.SALARY,
+        onPaid: () -> Unit = {}
+    ) {
+        if (!isFounderAccount) {
+            _statusBanner.value = "Only Founder Tribhuvan Goyal can record employee salary or receipt entries."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val net = baseSalaryInr + bonusInr - deductionInr
+            repository.createSalaryPayout(
+                employee = employee,
+                salaryMonth = salaryMonth,
+                baseSalaryInr = baseSalaryInr,
+                bonusInr = bonusInr,
+                deductionInr = deductionInr,
+                paymentMode = paymentMode,
+                transactionRef = transactionRef,
+                employeeUpiIdOverride = employeeUpiId,
+                notes = notes,
+                entryType = entryType
+            )
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "EMPLOYEE_${entryType.name}",
+                        targetId = employee.email,
+                        summary = "${entryType.label} ₹${net.toInt()} for ${employee.name} ($salaryMonth • Ref: ${transactionRef.trim()})"
+                    )
+                    _statusBanner.value = "${entryType.label} (₹${net.toInt()}) recorded for ${employee.name}!"
+                    onPaid()
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to record employee ledger entry" }
+            _isBusy.value = false
+        }
+    }
+
+    fun employeeConfirmSalaryReceipt(payout: SalaryPayout) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.confirmSalaryReceipt(payout.id)
+                .onSuccess {
+                    _statusBanner.value = "Salary of ₹${payout.netPaidInr.toInt()} (${payout.salaryMonth}) marked received!"
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Could not confirm salary receipt" }
+            _isBusy.value = false
+        }
+    }
+
     fun adminConfirmUpiPayment(order: Order) {
         viewModelScope.launch {
             _isBusy.value = true
-            repository.updateOrderStatus(
-                orderId = order.id,
-                newStatus = OrderStatus.fromRaw(order.status),
-                trackingNote = "UPI payment verified by CEO • ${order.trackingNote}".take(250),
-                paymentStatus = "PAID"
+            repository.syncOrderPaymentStatusForAdmin(
+                order = order,
+                newPaymentStatus = "PAID",
+                trackingNote = "UPI payment verified by CEO • ${order.trackingNote}".take(250)
             )
                 .onSuccess {
                     repository.recordAdminLog(
@@ -1674,7 +2066,7 @@ class ClokartViewModel(
                         targetId = order.id,
                         summary = "CEO verified UPI ₹${order.totalInr.toInt()} (Ref: ${order.upiTxnRef})"
                     )
-                    _statusBanner.value = "UPI payment confirmed as PAID!"
+                    _statusBanner.value = "UPI payment confirmed as PAID & synced to Payment History!"
                 }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Failed to verify UPI payment" }
             _isBusy.value = false
@@ -1773,6 +2165,150 @@ class ClokartViewModel(
                     _statusBanner.value = "Official Trivokart UPI ID saved live!"
                 }
                 .onFailure { err -> _statusBanner.value = err.message ?: "Failed to save UPI ID" }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminSaveCategoryPhoto(categoryId: String, imageBase64: String, bannerNote: String = "") {
+        if (!isFounderAccount) {
+            _statusBanner.value = "Only CEO Tribhuvan Goyal can change category images."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.saveCategorySetting(categoryId, imageBase64, bannerNote)
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "CATEGORY_PHOTO_UPDATED",
+                        targetId = categoryId,
+                        summary = if (imageBase64.isBlank()) "Cleared custom photo for $categoryId" else "Updated custom photo for $categoryId"
+                    )
+                    _statusBanner.value = if (imageBase64.isBlank()) {
+                        "Category image reset to icon."
+                    } else {
+                        "Category photo updated live for all shoppers!"
+                    }
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to update category photo" }
+            _isBusy.value = false
+        }
+    }
+
+    fun staffSaveWarehouse(warehouse: WarehouseHub, onSaved: () -> Unit = {}) {
+        if (!hasFleetPermission()) {
+            _statusBanner.value = "Only CEO or Authorized Employees can manage warehouses."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val isNew = warehouse.id.isBlank()
+            repository.saveWarehouse(warehouse)
+                .onSuccess {
+                    logIfCeo(
+                        actionType = if (isNew) "WAREHOUSE_ADDED" else "WAREHOUSE_UPDATED",
+                        targetId = warehouse.name.take(60),
+                        summary = "${if (isNew) "Added" else "Updated"} warehouse ${warehouse.name} (${warehouse.city})"
+                    )
+                    _statusBanner.value = "${warehouse.name} warehouse saved! Riders can now navigate here."
+                    onSaved()
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to save warehouse" }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminDeleteWarehouse(warehouse: WarehouseHub) {
+        if (!isFounderAccount) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.deleteWarehouse(warehouse.id)
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "WAREHOUSE_DELETED",
+                        targetId = warehouse.id,
+                        summary = "Removed warehouse ${warehouse.name}"
+                    )
+                    _statusBanner.value = "Removed ${warehouse.name}."
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to remove warehouse" }
+            _isBusy.value = false
+        }
+    }
+
+    fun staffSaveSupplier(supplier: Supplier, onSaved: () -> Unit = {}) {
+        if (!hasFleetPermission()) {
+            _statusBanner.value = "Only CEO or Authorized Employees can manage suppliers."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val isNew = supplier.id.isBlank()
+            repository.saveSupplier(supplier)
+                .onSuccess {
+                    logIfCeo(
+                        actionType = if (isNew) "SUPPLIER_ADDED" else "SUPPLIER_UPDATED",
+                        targetId = supplier.name.take(60),
+                        summary = "${if (isNew) "Added" else "Updated"} supplier ${supplier.name}"
+                    )
+                    _statusBanner.value = "${supplier.name} saved in Suppliers Directory!"
+                    onSaved()
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to save supplier" }
+            _isBusy.value = false
+        }
+    }
+
+    fun adminDeleteSupplier(supplier: Supplier) {
+        if (!isFounderAccount) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.deleteSupplier(supplier.id)
+                .onSuccess {
+                    repository.recordAdminLog(
+                        actionType = "SUPPLIER_DELETED",
+                        targetId = supplier.id,
+                        summary = "Removed supplier ${supplier.name}"
+                    )
+                    _statusBanner.value = "Removed supplier ${supplier.name}."
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to remove supplier" }
+            _isBusy.value = false
+        }
+    }
+
+    fun staffRecordSupplierTransaction(
+        supplier: Supplier,
+        txnType: SupplierTransactionType,
+        amountInr: Double,
+        paymentMode: SupplierPaymentMode,
+        referenceNo: String,
+        notes: String,
+        onSaved: () -> Unit = {}
+    ) {
+        if (!hasFleetPermission()) {
+            _statusBanner.value = "Only CEO or Authorized Employees can record supplier payments/receipts."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.createSupplierTransaction(
+                supplier = supplier,
+                txnType = txnType,
+                amountInr = amountInr,
+                paymentMode = paymentMode,
+                referenceNo = referenceNo,
+                notes = notes
+            )
+                .onSuccess {
+                    logIfCeo(
+                        actionType = "SUPPLIER_${txnType.name}",
+                        targetId = supplier.id,
+                        summary = "${txnType.label} ₹${amountInr.toInt()} for ${supplier.name}"
+                    )
+                    _statusBanner.value = "${txnType.label} (₹${amountInr.toInt()}) recorded!"
+                    onSaved()
+                }
+                .onFailure { err -> _statusBanner.value = err.message ?: "Failed to save supplier entry" }
             _isBusy.value = false
         }
     }

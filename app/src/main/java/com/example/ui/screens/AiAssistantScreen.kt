@@ -31,8 +31,11 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.LocalShipping
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.ShoppingBag
+import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -43,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -74,10 +78,11 @@ import com.example.ui.viewmodel.AiChatBubble
 import com.example.ui.viewmodel.AiUiState
 
 private val quickAssistantPrompts = listOf(
-    "₹1000 ke andar best gift suggest karo",
-    "Ghar ke liye smart fan aur lights dikhao",
-    "Party ke liye formal wear aur watch",
-    "Kitchen aur daily use ke top deals"
+    "Meri payment history aur refund status dikhao",
+    "Cancel order ka refund UPI par kaise milega?",
+    "Mere active order aur delivery OTP ka status?",
+    "App me kaunsa button kahan hai? Guide karo",
+    "₹1000 ke andar best gift ya daily items"
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -91,6 +96,9 @@ fun AiAssistantScreen(
     onClearChat: () -> Unit,
     onProductClick: (Product) -> Unit,
     onStatusMessage: (String) -> Unit,
+    onOpenPaymentHistory: (() -> Unit)? = null,
+    onOpenOrders: (() -> Unit)? = null,
+    onOpenAppGuide: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var inputText by remember { mutableStateOf("") }
@@ -132,7 +140,7 @@ fun AiAssistantScreen(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    imageVector = Icons.Rounded.SupportAgent,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.secondary,
                                     modifier = Modifier.size(20.dp)
@@ -141,9 +149,9 @@ fun AiAssistantScreen(
                         }
                         Spacer(Modifier.width(10.dp))
                         Column {
-                            Text("Trivokart AI Assistant", style = MaterialTheme.typography.titleMedium)
+                            Text("Trivokart AI Support", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                text = "Smart shopping helper • ${liveProducts.size} live items",
+                                text = "24x7 Customer Care • Orders, Refunds & Shopping",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -200,7 +208,7 @@ fun AiAssistantScreen(
                         OutlinedTextField(
                             value = inputText,
                             onValueChange = { inputText = it },
-                            placeholder = { Text("Poochein — jaise '₹1500 mein watch'...") },
+                            placeholder = { Text("Poochein — payment, refund, order ya product...") },
                             maxLines = 3,
                             shape = RoundedCornerShape(22.dp),
                             trailingIcon = {
@@ -209,7 +217,7 @@ fun AiAssistantScreen(
                                         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                                             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                                             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-                                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Bolkar poochein Trivokart AI se...")
+                                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Bolkar poochein Trivokart Support se...")
                                         }
                                         try {
                                             voiceLauncher.launch(intent)
@@ -221,7 +229,7 @@ fun AiAssistantScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Mic,
-                                        contentDescription = "Speak to AI Assistant",
+                                        contentDescription = "Speak to AI Support",
                                         tint = MaterialTheme.colorScheme.secondary
                                     )
                                 }
@@ -245,7 +253,7 @@ fun AiAssistantScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = "Send to AI Assistant",
+                                contentDescription = "Send to AI Support",
                                 tint = Color.White
                             )
                         }
@@ -274,26 +282,89 @@ fun AiAssistantScreen(
                             .background(Brush.horizontalGradient(listOf(IndigoPrimary, IndigoBright)))
                             .padding(14.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Rounded.ShoppingBag,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    text = "Live Catalog & Coupon Guide",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SupportAgent,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
                                 )
-                                Text(
-                                    text = "Ask by budget, occasion, category or speak in Hindi/English.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.85f)
-                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        text = "Trivokart Loyal Support AI",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Live help for your UPI payments, cancellation refunds, delivery OTPs, coupons & ${liveProducts.size} items (CEO Vault stays strictly private).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.88f)
+                                    )
+                                }
+                            }
+                            if (onOpenPaymentHistory != null || onOpenOrders != null || onOpenAppGuide != null) {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (onOpenPaymentHistory != null) {
+                                        item {
+                                            OutlinedButton(
+                                                onClick = onOpenPaymentHistory,
+                                                shape = RoundedCornerShape(12.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                modifier = Modifier.testTag("ai_jump_payment_history")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Payments,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Payment History", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                    }
+                                    if (onOpenOrders != null) {
+                                        item {
+                                            OutlinedButton(
+                                                onClick = onOpenOrders,
+                                                shape = RoundedCornerShape(12.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                modifier = Modifier.testTag("ai_jump_orders")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.LocalShipping,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("My Orders", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                    }
+                                    if (onOpenAppGuide != null) {
+                                        item {
+                                            OutlinedButton(
+                                                onClick = onOpenAppGuide,
+                                                shape = RoundedCornerShape(12.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                modifier = Modifier.testTag("ai_jump_app_guide")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.HelpOutline,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("App Guide", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -321,7 +392,7 @@ fun AiAssistantScreen(
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                             Text(
-                                text = "Trivokart AI aapke liye best options dhoondh raha hai...",
+                                text = "Trivokart AI Support aapka account & catalog check kar raha hai...",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

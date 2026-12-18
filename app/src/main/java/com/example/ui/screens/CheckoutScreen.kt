@@ -67,6 +67,7 @@ import com.example.model.ClokartPromotions
 import com.example.model.PaymentMethod
 import com.example.model.StorePaymentSettings
 import com.example.model.UserProfile
+import com.example.ui.components.ScreenGuideBanner
 import com.example.ui.components.copyTextToClipboard
 import com.example.ui.components.formatInr
 import com.example.ui.theme.MintContainer
@@ -193,6 +194,16 @@ fun CheckoutScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            ScreenGuideBanner(
+                title = "UPI Payment & UTR Guide",
+                steps = listOf(
+                    "'Open UPI App & Pay' dabakar GPay / PhonePe / Paytm se pay karein.",
+                    "Agar paise bank se kat jaayein, apni UPI app ka 12-digit UTR number neeche likhkar 'Confirm UPI Order' zaroor dabayein.",
+                    "Order place hote hi transaction turant 'My Payment & Refund History' aur 'My Orders' me dikhne lagega (shuru me UPI Verification Pending dikhega)."
+                ),
+                testTag = "checkout_guide_banner"
+            )
+
             // Section 1: Customer Delivery Address
             Card(
                 shape = RoundedCornerShape(20.dp),

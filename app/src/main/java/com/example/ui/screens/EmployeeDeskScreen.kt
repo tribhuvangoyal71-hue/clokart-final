@@ -33,13 +33,18 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DirectionsBike
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Factory
 import androidx.compose.material.icons.rounded.GroupAdd
+import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.LocalShipping
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Warehouse
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -56,10 +61,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -85,9 +90,13 @@ import com.example.model.Order
 import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
 import com.example.model.RiderOtpDispatchInfo
+import com.example.model.SalaryPayout
 import com.example.model.StaffEmployee
 import com.example.model.StaffRole
+import com.example.model.StorePaymentSettings
+import com.example.model.WarehouseHub
 import com.example.ui.components.RiderFaceAvatar
+import com.example.ui.components.ScreenGuideBanner
 import com.example.ui.components.copyTextToClipboard
 import com.example.ui.components.formatInr
 import com.example.ui.theme.AmberContainer
@@ -107,7 +116,9 @@ fun EmployeeDeskScreen(
     riderRequestsState: UiState<List<DeliveryPartnerRequest>>,
     activationOtps: Map<String, String>,
     codSettlementsState: UiState<List<CodSettlement>>,
+    mySalaryPayoutsState: UiState<List<SalaryPayout>> = UiState.Loading,
     lastGeneratedRiderOtp: RiderOtpDispatchInfo? = null,
+    warehouses: List<WarehouseHub> = emptyList(),
     isBusy: Boolean,
     onBack: () -> Unit,
     onApproveRiderRequest: (DeliveryPartnerRequest) -> Unit,
@@ -117,7 +128,15 @@ fun EmployeeDeskScreen(
     onUpdateRiderCodLimit: (DeliveryPartner, Double) -> Unit,
     onAssignOwnRider: (Order, DeliveryPartner, String, String) -> Unit,
     onVerifyCodSettlement: (CodSettlement, Boolean, String) -> Unit,
+    onConfirmSalaryReceipt: (SalaryPayout) -> Unit = {},
     onDismissGeneratedRiderOtp: () -> Unit = {},
+    onOpenCustomersPage: () -> Unit = {},
+    onOpenCustomerPaymentsPage: () -> Unit = {},
+    onOpenEmployeesDirectory: () -> Unit = {},
+    onOpenSuppliersPage: () -> Unit = {},
+    onOpenWarehousesPage: () -> Unit = {},
+    onOpenRidersPage: () -> Unit = {},
+    onOpenAppGuide: () -> Unit = {},
     onShowStatus: (String) -> Unit
 ) {
     val canAccess = isFounder || (staffProfile != null && staffProfile.active)
@@ -195,8 +214,9 @@ fun EmployeeDeskScreen(
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             val pendingOtpCount = requests.count { it.status == "PENDING" || it.status == "APPROVED_OTP_SENT" }
             val pendingCodCount = settlements.count { it.status == "PENDING_VERIFY" }
+            val salaryList = (mySalaryPayoutsState as? UiState.Success)?.data ?: emptyList()
 
-            TabRow(selectedTabIndex = selectedTab) {
+            ScrollableTabRow(selectedTabIndex = selectedTab, edgePadding = 8.dp) {
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
@@ -217,6 +237,13 @@ fun EmployeeDeskScreen(
                     text = { Text("Dispatch", maxLines = 1) },
                     icon = { Icon(Icons.Rounded.LocalShipping, contentDescription = null) },
                     modifier = Modifier.testTag("employee_tab_dispatch")
+                )
+                Tab(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
+                    text = { Text("My Salary (${salaryList.size})", maxLines = 1) },
+                    icon = { Icon(Icons.Rounded.Payments, contentDescription = null) },
+                    modifier = Modifier.testTag("employee_tab_salary")
                 )
             }
 
@@ -240,12 +267,24 @@ fun EmployeeDeskScreen(
                                 ) {
                                     Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = MintSuccess)
                                     Text(
-                                        text = "Authorized Staff Scope: Verify Rider Face KYC, issue 6-digit pre-login OTPs, assign riders, and verify COD cash deposits. Pricing, CEO Vault & bank settings stay CEO-only.",
+                                        text = "Authorized Staff Scope: Verify Rider Face KYC, issue 6-digit pre-login OTPs, assign riders, verify COD cash deposits, and open separate management pages. CEO Vault & pricing stay CEO-only.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                             }
+                        }
+
+                        item {
+                            EmployeeSeparatePagesCard(
+                                onOpenCustomersPage = onOpenCustomersPage,
+                                onOpenCustomerPaymentsPage = onOpenCustomerPaymentsPage,
+                                onOpenEmployeesDirectory = onOpenEmployeesDirectory,
+                                onOpenSuppliersPage = onOpenSuppliersPage,
+                                onOpenWarehousesPage = onOpenWarehousesPage,
+                                onOpenRidersPage = onOpenRidersPage,
+                                onOpenAppGuide = onOpenAppGuide
+                            )
                         }
 
                         item {
@@ -354,6 +393,17 @@ fun EmployeeDeskScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         item {
+                            EmployeeSeparatePagesCard(
+                                onOpenCustomersPage = onOpenCustomersPage,
+                                onOpenCustomerPaymentsPage = onOpenCustomerPaymentsPage,
+                                onOpenEmployeesDirectory = onOpenEmployeesDirectory,
+                                onOpenSuppliersPage = onOpenSuppliersPage,
+                                onOpenWarehousesPage = onOpenWarehousesPage,
+                                onOpenRidersPage = onOpenRidersPage,
+                                onOpenAppGuide = onOpenAppGuide
+                            )
+                        }
+                        item {
                             Text(
                                 text = "Assign Own-Fleet Delivery Riders (${dispatchableOrders.size})",
                                 style = MaterialTheme.typography.titleMedium,
@@ -441,6 +491,16 @@ fun EmployeeDeskScreen(
                         }
                     }
                 }
+
+                3 -> {
+                    EmployeeSalaryHistoryTab(
+                        staffProfile = staffProfile,
+                        salaryPayoutsState = mySalaryPayoutsState,
+                        isBusy = isBusy,
+                        onConfirmSalaryReceipt = onConfirmSalaryReceipt,
+                        onShowStatus = onShowStatus
+                    )
+                }
             }
         }
     }
@@ -495,6 +555,7 @@ fun EmployeeDeskScreen(
         EmployeeAssignRiderDialog(
             order = orderForRider,
             riders = riders.filter { it.active },
+            warehouses = warehouses,
             unsettledCodByRider = unsettledCodByRider,
             isBusy = isBusy,
             onDismiss = { assignTargetOrder = null },
@@ -1029,7 +1090,7 @@ fun CodSettlementVerificationCard(
 fun EmployeeManagementCard(
     staffState: UiState<List<StaffEmployee>>,
     isBusy: Boolean,
-    onSaveEmployee: (String, String, String, StaffRole) -> Unit,
+    onSaveEmployee: (String, String, String, StaffRole, String) -> Unit,
     onToggleActive: (StaffEmployee) -> Unit,
     onDeleteEmployee: (StaffEmployee) -> Unit
 ) {
@@ -1107,7 +1168,8 @@ fun EmployeeManagementCard(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "${emp.email} • ${emp.phone}",
+                                        text = "${emp.email} • ${emp.phone}" +
+                                            if (emp.upiId.isNotBlank()) " • UPI: ${emp.upiId}" else "",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1120,7 +1182,7 @@ fun EmployeeManagementCard(
                                 IconButton(
                                     onClick = { onDeleteEmployee(emp) },
                                     enabled = !isBusy,
-                                    modifier = Modifier.size(40.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Delete,
@@ -1141,8 +1203,8 @@ fun EmployeeManagementCard(
         AddEmployeeDialog(
             isBusy = isBusy,
             onDismiss = { showAddDialog = false },
-            onSave = { name, email, phone, role ->
-                onSaveEmployee(name, email, phone, role)
+            onSave = { name, email, phone, role, upiId ->
+                onSaveEmployee(name, email, phone, role, upiId)
                 showAddDialog = false
             }
         )
@@ -1154,17 +1216,20 @@ fun EmployeeManagementCard(
 private fun AddEmployeeDialog(
     isBusy: Boolean,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, StaffRole) -> Unit
+    onSave: (String, String, String, StaffRole, String) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var phone by remember { mutableStateOf("") }
+    var upiId by remember { mutableStateOf("") }
     var role by remember { mutableStateOf(StaffRole.DISPATCH_MANAGER) }
 
     val cleanEmail = email.trim().lowercase()
+    val cleanUpi = upiId.trim()
     val emailValid = cleanEmail.matches(Regex("^[a-z0-9._+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"))
     val phoneValid = phone.trim().length >= 8 && phone.count { it.isDigit() } >= 10
-    val formValid = name.trim().length >= 2 && emailValid && phoneValid
+    val upiValidOrBlank = cleanUpi.isEmpty() || StorePaymentSettings.upiIdRegex.matches(cleanUpi)
+    val formValid = name.trim().length >= 2 && emailValid && phoneValid && upiValidOrBlank
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1175,7 +1240,7 @@ private fun AddEmployeeDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "This Gmail can open the Employee Operations Desk to review rider KYC, generate 6-digit pre-login rider OTPs, dispatch orders, and verify COD cash.",
+                    text = "This Gmail can open the Employee Operations Desk to review rider KYC, generate 6-digit pre-login rider OTPs, dispatch orders, and view their own salary payouts.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1202,6 +1267,15 @@ private fun AddEmployeeDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("employee_form_phone")
                 )
+                OutlinedTextField(
+                    value = upiId,
+                    onValueChange = { upiId = it.take(80) },
+                    label = { Text("Employee Salary UPI ID (optional)") },
+                    placeholder = { Text("e.g. staff@okicici") },
+                    singleLine = true,
+                    isError = !upiValidOrBlank,
+                    modifier = Modifier.fillMaxWidth().testTag("employee_form_upi")
+                )
                 Text("Role:", style = MaterialTheme.typography.labelLarge)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1219,7 +1293,7 @@ private fun AddEmployeeDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(name.trim(), cleanEmail, phone.trim(), role) },
+                onClick = { onSave(name.trim(), cleanEmail, phone.trim(), role, cleanUpi) },
                 enabled = !isBusy && formValid,
                 modifier = Modifier.testTag("employee_form_save")
             ) { Text("Authorize Employee") }
@@ -1316,14 +1390,112 @@ private fun StaffInviteOtpDialog(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun EmployeeSeparatePagesCard(
+    onOpenCustomersPage: () -> Unit,
+    onOpenCustomerPaymentsPage: () -> Unit,
+    onOpenEmployeesDirectory: () -> Unit,
+    onOpenSuppliersPage: () -> Unit,
+    onOpenWarehousesPage: () -> Unit,
+    onOpenRidersPage: () -> Unit,
+    onOpenAppGuide: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Separate Operations Pages (Staff Only)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onOpenCustomersPage,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("emp_nav_customers")
+                ) {
+                    Icon(Icons.Rounded.People, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Customers")
+                }
+                OutlinedButton(
+                    onClick = onOpenCustomerPaymentsPage,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("emp_nav_customer_payments")
+                ) {
+                    Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Customer Payments")
+                }
+                OutlinedButton(
+                    onClick = onOpenEmployeesDirectory,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("emp_nav_employees")
+                ) {
+                    Icon(Icons.Rounded.Badge, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Office Team")
+                }
+                OutlinedButton(
+                    onClick = onOpenSuppliersPage,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("emp_nav_suppliers")
+                ) {
+                    Icon(Icons.Rounded.Factory, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Suppliers")
+                }
+                OutlinedButton(
+                    onClick = onOpenWarehousesPage,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("emp_nav_warehouses")
+                ) {
+                    Icon(Icons.Rounded.Warehouse, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Warehouses")
+                }
+                OutlinedButton(
+                    onClick = onOpenRidersPage,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("emp_nav_riders")
+                ) {
+                    Icon(Icons.Rounded.DirectionsBike, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Riders Directory")
+                }
+                OutlinedButton(
+                    onClick = onOpenAppGuide,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("emp_nav_app_guide")
+                ) {
+                    Icon(Icons.Rounded.HelpOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("App Guide")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun EmployeeAssignRiderDialog(
     order: Order,
     riders: List<DeliveryPartner>,
+    warehouses: List<WarehouseHub> = emptyList(),
     unsettledCodByRider: Map<String, Double>,
     isBusy: Boolean,
     onDismiss: () -> Unit,
     onAssign: (DeliveryPartner, String, String) -> Unit
 ) {
+    val activeHubs = remember(warehouses) { warehouses.filter { it.active } }
     var selectedEmail by remember(order.id) {
         mutableStateOf(order.assignedRiderEmail.ifBlank { riders.firstOrNull()?.email.orEmpty() })
     }
@@ -1370,6 +1542,22 @@ private fun EmployeeAssignRiderDialog(
                                 text = "Warning: ${selectedRider.name} has reached their COD cash cap (${formatInr(unsettled)}). Collect COD settlement before pickup!",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+                if (activeHubs.isNotEmpty()) {
+                    Text("1-Tap Warehouse Pickup Hub:", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        activeHubs.forEach { hub ->
+                            val hubFull = "${hub.name}: ${hub.formattedAddress()}"
+                            FilterChip(
+                                selected = pickupHub == hubFull,
+                                onClick = { pickupHub = hubFull },
+                                label = { Text(hub.name) }
                             )
                         }
                     }

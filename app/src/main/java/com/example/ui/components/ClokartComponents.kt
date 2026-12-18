@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
@@ -35,6 +36,9 @@ import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Share
@@ -52,7 +56,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,6 +75,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.CLOKART_APP_LINK
+import com.example.model.CategoryInfo
 import com.example.model.ClokartCatalog
 import com.example.model.FOUNDER_NAME
 import com.example.model.Product
@@ -85,7 +92,12 @@ fun formatInr(amount: Double): String {
     return formatter.format(amount)
 }
 
-fun encodeUriToCompressedBase64(context: Context, uri: Uri): String? {
+fun encodeUriToCompressedBase64(
+    context: Context,
+    uri: Uri,
+    targetMax: Int = 520,
+    maxBytes: Int = 150_000
+): String? {
     return try {
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -101,7 +113,6 @@ fun encodeUriToCompressedBase64(context: Context, uri: Uri): String? {
             BitmapFactory.decodeStream(stream, null, decodeOpts)
         } ?: return null
 
-        val targetMax = 520
         val scale = minOf(
             targetMax.toFloat() / decoded.width.coerceAtLeast(1),
             targetMax.toFloat() / decoded.height.coerceAtLeast(1),
@@ -119,11 +130,11 @@ fun encodeUriToCompressedBase64(context: Context, uri: Uri): String? {
         }
 
         val out = ByteArrayOutputStream()
-        var quality = 75
+        var quality = 78
         scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-        while (out.size() > 150_000 && quality > 35) {
+        while (out.size() > maxBytes && quality > 30) {
             out.reset()
-            quality -= 15
+            quality -= 12
             scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
         }
         val bytes = out.toByteArray()
@@ -256,6 +267,134 @@ fun ProductVisualArtwork(
                     tint = cat.accentColor,
                     modifier = Modifier.size(iconSizeDp.dp)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun CategoryVisualThumbnail(
+    category: CategoryInfo,
+    customImageBase64: String,
+    modifier: Modifier = Modifier,
+    sizeDp: Int = 46,
+    iconSizeDp: Int = 24,
+    cornerRadiusDp: Int = 14
+) {
+    val decodedBitmap = remember(customImageBase64) { decodeBase64ToImageBitmap(customImageBase64) }
+    Surface(
+        shape = RoundedCornerShape(cornerRadiusDp.dp),
+        color = category.accentColor,
+        modifier = modifier.size(sizeDp.dp)
+    ) {
+        if (decodedBitmap != null) {
+            Image(
+                bitmap = decodedBitmap,
+                contentDescription = category.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                Icon(
+                    imageVector = category.icon,
+                    contentDescription = category.title,
+                    tint = Color.White,
+                    modifier = Modifier.size(iconSizeDp.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ScreenGuideBanner(
+    title: String,
+    steps: List<String>,
+    modifier: Modifier = Modifier,
+    initiallyExpanded: Boolean = false,
+    testTag: String = "screen_guide_banner"
+) {
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
+    Surface(
+        onClick = { expanded = !expanded },
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.58f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.HelpOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = if (expanded) "Tap to hide step-by-step instructions" else "How to Use / Kaise Use Karein (Tap for steps)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Collapse guide" else "Expand guide",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier.padding(top = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    steps.forEachIndexed { index, step ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "${index + 1}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            Text(
+                                text = step,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
             }
         }
     }

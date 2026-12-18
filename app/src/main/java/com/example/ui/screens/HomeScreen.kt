@@ -30,11 +30,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DirectionsBike
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.LocalOffer
@@ -87,6 +89,7 @@ import com.example.model.ClokartPromotions
 import com.example.model.FOUNDER_NAME
 import com.example.model.Product
 import com.example.model.PromoCoupon
+import com.example.ui.components.CategoryVisualThumbnail
 import com.example.ui.components.ClokartProductCard
 import com.example.ui.components.ClokartReferAndShareCard
 import com.example.ui.components.copyTextToClipboard
@@ -118,6 +121,7 @@ fun HomeScreen(
     recentlyViewedProducts: List<Product> = emptyList(),
     appliedCouponCode: String = "",
     personalReferralCode: String = "",
+    categoryImages: Map<String, String> = emptyMap(),
     onSearchChange: (String) -> Unit,
     onProfileClick: () -> Unit,
     onCartClick: () -> Unit,
@@ -130,6 +134,8 @@ fun HomeScreen(
     onOpenCeoPortal: () -> Unit,
     onOpenDeliveryApp: () -> Unit = {},
     onOpenAiAssistant: () -> Unit = {},
+    onOpenPaymentHistory: () -> Unit = {},
+    onOpenAppGuide: () -> Unit = {},
     onSeedCatalog: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -528,13 +534,13 @@ fun HomeScreen(
                             Spacer(Modifier.width(12.dp))
                             Column {
                                 Text(
-                                    text = "Ask Trivokart AI Assistant",
+                                    text = "Trivokart AI Customer Support",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                                 Text(
-                                    text = "Budget gifts, fashion picks & deals bolkar poochein",
+                                    text = "Live 24x7 help: UPI payments, refunds, delivery OTP & shopping",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                                 )
@@ -548,7 +554,138 @@ fun HomeScreen(
                                 containerColor = MaterialTheme.colorScheme.primary
                             )
                         ) {
-                            Text("Ask AI")
+                            Text("Support AI")
+                        }
+                    }
+                }
+            }
+
+            // App Guide & Step-by-Step Instructions Card
+            item {
+                Card(
+                    onClick = onOpenAppGuide,
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("home_app_guide_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.HelpOutline,
+                                        contentDescription = "App Guide",
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = "App Guide & Refund Help",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Kaha se kya dabane par kya khulega — full step-by-step map",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = onOpenAppGuide,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.secondary
+                            ),
+                            modifier = Modifier.testTag("home_app_guide_button")
+                        ) {
+                            Text("Guide")
+                        }
+                    }
+                }
+            }
+
+            // Customer Payment & Refund History quick entry
+            item {
+                Card(
+                    onClick = onOpenPaymentHistory,
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("home_payment_history_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AccountBalanceWallet,
+                                        contentDescription = "Customer Payment History",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = "My Payment & Refund History",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "UPI payments, UTR refs & cancelled order refunds",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = onOpenPaymentHistory,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("home_payment_history_button")
+                        ) {
+                            Text("History")
                         }
                     }
                 }
@@ -759,6 +896,7 @@ fun HomeScreen(
                     catPair.forEach { cat ->
                         CategoryGridTile(
                             category = cat,
+                            customImageBase64 = categoryImages[cat.id].orEmpty(),
                             productCount = products.count { it.categoryId == cat.id },
                             onClick = { onCategoryClick(cat.id) },
                             modifier = Modifier.weight(1f)
@@ -1072,6 +1210,7 @@ fun HomeScreen(
 @Composable
 private fun CategoryGridTile(
     category: CategoryInfo,
+    customImageBase64: String,
     productCount: Int,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -1090,20 +1229,13 @@ private fun CategoryGridTile(
                 .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = category.accentColor,
-                modifier = Modifier.size(44.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = category.icon,
-                        contentDescription = category.title,
-                        tint = Color.White,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
+            CategoryVisualThumbnail(
+                category = category,
+                customImageBase64 = customImageBase64,
+                sizeDp = 46,
+                iconSizeDp = 24,
+                cornerRadiusDp = 14
+            )
             Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(

@@ -1,10 +1,13 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,17 +16,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.LocalShipping
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ShoppingCart
@@ -34,6 +44,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,10 +58,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -58,12 +71,14 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.example.model.ClokartCatalog
 import com.example.model.Product
+import com.example.ui.components.ClokartProductCard
 import com.example.ui.components.ColorSwatchChip
 import com.example.ui.components.ProductVisualArtwork
 import com.example.ui.components.formatInr
 import com.example.ui.components.shareClokartProduct
 import com.example.ui.theme.MintContainer
 import com.example.ui.theme.MintSuccess
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -72,10 +87,15 @@ fun ProductDetailScreen(
     isBusy: Boolean,
     isWishlisted: Boolean = false,
     personalReferralCode: String = "",
+    allProducts: List<Product> = emptyList(),
+    wishlistIds: Set<String> = emptySet(),
     onBack: () -> Unit,
     onToggleWishlist: () -> Unit = {},
     onAddToCart: (Product, Long, String, String, String) -> Unit,
-    onBuyNow: (Product, Long, String, String, String) -> Unit
+    onBuyNow: (Product, Long, String, String, String) -> Unit,
+    onProductClick: (Product) -> Unit = {},
+    onQuickAdd: (Product) -> Unit = {},
+    onToggleProductWishlist: (Product) -> Unit = {}
 ) {
     if (product == null) {
         Scaffold(
@@ -101,6 +121,8 @@ fun ProductDetailScreen(
     }
 
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
     val category = remember(product.categoryId) { ClokartCatalog.categoryById(product.categoryId) }
     val sizes = product.sizes.ifEmpty { listOf("Standard") }
     val colors = product.colors.ifEmpty { listOf("Default") }
@@ -110,6 +132,21 @@ fun ProductDetailScreen(
     var selectedColor by remember(product.id) { mutableStateOf(colors.first()) }
     var selectedDesign by remember(product.id) { mutableStateOf(designs.first()) }
     var quantity by remember(product.id) { mutableLongStateOf(1L) }
+
+    val allImages = remember(product.id, product.imageBase64, product.galleryImages) {
+        product.allImages()
+    }
+    val pageCount = allImages.size.coerceAtLeast(1)
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { pageCount })
+
+    val sameCategoryProducts = remember(product.id, product.categoryId, allProducts) {
+        allProducts.filter { it.active && it.id != product.id && it.categoryId == product.categoryId }
+    }
+    val exploreMoreProducts = remember(product.id, product.categoryId, allProducts) {
+        allProducts.filter { it.active && it.id != product.id && it.categoryId != product.categoryId }
+            .sortedByDescending { it.featured }
+            .take(16)
+    }
 
     val discountPercent = if (product.originalPriceInr > product.priceInr) {
         (((product.originalPriceInr - product.priceInr) / product.originalPriceInr) * 100).toInt()
@@ -194,19 +231,93 @@ fun ProductDetailScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            ProductVisualArtwork(
-                categoryId = product.categoryId,
-                imageBase64 = product.imageBase64,
+            // Swipeable Multi-Angle Product Image Pager
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(240.dp)
-                    .clip(RoundedCornerShape(24.dp)),
-                iconSizeDp = 72
-            )
+                    .height(265.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .testTag("product_image_pager")
+            ) {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize()
+                ) { page ->
+                    val imgBase64 = allImages.getOrNull(page).orEmpty()
+                    ProductVisualArtwork(
+                        categoryId = product.categoryId,
+                        imageBase64 = imgBase64,
+                        modifier = Modifier.fillMaxSize(),
+                        iconSizeDp = 76
+                    )
+                }
+
+                if (allImages.size > 1) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.Black.copy(alpha = 0.62f),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoLibrary,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "Angle ${pagerState.currentPage + 1} / ${allImages.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Clickable Multi-Angle Thumbnail Strip
+            if (allImages.size > 1) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.testTag("product_angle_thumbnails")
+                ) {
+                    itemsIndexed(allImages) { index, imgBase64 ->
+                        val selected = pagerState.currentPage == index
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                width = if (selected) 2.dp else 1.dp,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier
+                                .size(62.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    scope.launch { pagerState.animateScrollToPage(index) }
+                                }
+                                .testTag("product_angle_thumb_$index")
+                        ) {
+                            ProductVisualArtwork(
+                                categoryId = product.categoryId,
+                                imageBase64 = imgBase64,
+                                modifier = Modifier.fillMaxSize(),
+                                iconSizeDp = 24
+                            )
+                        }
+                    }
+                }
+            }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -366,7 +477,7 @@ fun ProductDetailScreen(
                 }
             }
 
-            // Clokart Assurances
+            // Trivokart Assurances
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -393,6 +504,91 @@ fun ProductDetailScreen(
                         Icon(Icons.Rounded.Verified, contentDescription = null, tint = MintSuccess)
                         Spacer(Modifier.width(10.dp))
                         Text("Quality verified by Trivokart Founder & CEO Tribhuvan Goyal", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+
+            // Endless Discovery Below Product Details (Similar + Explore More Across Trivokart)
+            if (sameCategoryProducts.isNotEmpty() || exploreMoreProducts.isNotEmpty()) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            }
+
+            if (sameCategoryProducts.isNotEmpty()) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.testTag("similar_products_section")
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(
+                            imageVector = category.icon,
+                            contentDescription = null,
+                            tint = category.accentColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Similar in ${category.shortTitle} (${sameCategoryProducts.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(end = 8.dp)
+                    ) {
+                        items(sameCategoryProducts, key = { "sim_${it.id}" }) { other ->
+                            ClokartProductCard(
+                                product = other,
+                                onClick = { onProductClick(other) },
+                                onQuickAdd = { onQuickAdd(other) },
+                                modifier = Modifier.width(174.dp),
+                                isWishlisted = other.id in wishlistIds,
+                                onToggleWishlist = { onToggleProductWishlist(other) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (exploreMoreProducts.isNotEmpty()) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.testTag("explore_more_products_section")
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Explore More Across Trivokart",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = "Neeche scroll karke aur naye kapde, watches, gadgets aur daily essentials dekhein:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    exploreMoreProducts.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            pair.forEach { other ->
+                                ClokartProductCard(
+                                    product = other,
+                                    onClick = { onProductClick(other) },
+                                    onQuickAdd = { onQuickAdd(other) },
+                                    modifier = Modifier.weight(1f),
+                                    isWishlisted = other.id in wishlistIds,
+                                    onToggleWishlist = { onToggleProductWishlist(other) }
+                                )
+                            }
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                        }
                     }
                 }
             }

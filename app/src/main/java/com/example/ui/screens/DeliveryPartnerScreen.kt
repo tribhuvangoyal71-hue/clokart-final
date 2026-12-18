@@ -59,6 +59,7 @@ import androidx.compose.material.icons.rounded.Pin
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Warehouse
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -112,7 +113,9 @@ import com.example.model.Order
 import com.example.model.OrderStatus
 import com.example.model.PaymentMethod
 import com.example.model.StorePaymentSettings
+import com.example.model.WarehouseHub
 import com.example.ui.components.RiderFaceAvatar
+import com.example.ui.components.ScreenGuideBanner
 import com.example.ui.components.copyTextToClipboard
 import com.example.ui.components.encodeBitmapToCompressedBase64
 import com.example.ui.components.encodeUriToCompressedBase64
@@ -138,6 +141,7 @@ fun DeliveryPartnerScreen(
     assignedOrdersState: UiState<List<Order>>,
     codSettlements: List<CodSettlement> = emptyList(),
     merchantUpiSettings: StorePaymentSettings? = null,
+    warehouses: List<WarehouseHub> = emptyList(),
     isBusy: Boolean,
     isStandaloneApp: Boolean = false,
     onBackToStore: () -> Unit,
@@ -437,6 +441,111 @@ fun DeliveryPartnerScreen(
                                 )
                             }
                         }
+                    }
+
+                    val activeWarehouses = warehouses.filter { it.active }
+                    if (activeWarehouses.isNotEmpty()) {
+                        item {
+                            Card(
+                                shape = RoundedCornerShape(18.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Warehouse,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = "Trivokart Pickup Warehouses (${activeWarehouses.size})",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    activeWarehouses.forEach { hub ->
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = hub.name + if (hub.primary) " (Primary Hub)" else "",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            val mapTarget = hub.mapQuery.ifBlank { hub.formattedAddress() }
+                                                            val gmmUri = Uri.parse("geo:0,0?q=${Uri.encode(mapTarget)}")
+                                                            val mapIntent = Intent(Intent.ACTION_VIEW, gmmUri)
+                                                            try {
+                                                                context.startActivity(mapIntent)
+                                                            } catch (_: ActivityNotFoundException) {
+                                                                val webUri = Uri.parse("https://www.google.com/maps/search/?api=1&query=${Uri.encode(mapTarget)}")
+                                                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, webUri)) }
+                                                            }
+                                                        },
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                        modifier = Modifier.testTag("rider_warehouse_map_${hub.id}")
+                                                    ) {
+                                                        Icon(Icons.Rounded.Map, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text("Maps", style = MaterialTheme.typography.labelSmall)
+                                                    }
+                                                }
+                                                Text(
+                                                    text = hub.formattedAddress(),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Text(
+                                                    text = buildString {
+                                                        if (hub.openingHours.isNotBlank()) append("Hours: ${hub.openingHours}")
+                                                        if (hub.phone.isNotBlank()) {
+                                                            if (isNotEmpty()) append(" • ")
+                                                            append("Call: ${hub.phone}")
+                                                        }
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        ScreenGuideBanner(
+                            title = "Rider Delivery Guide (4 Easy Steps)",
+                            steps = listOf(
+                                "1. Check the Pickup Warehouse above (or inside each order card) and tap 'Maps' to collect products.",
+                                "2. Tap 'Picked Up & Start Delivery' and use Google Maps to navigate to the customer's address.",
+                                "3. At customer's doorstep, tap 'Generate & Send Delivery OTP' -> OTP opens SMS for customer's phone.",
+                                "4. Ask customer for the 4-digit OTP, type it in the OTP box, and Slide to Complete Delivery!"
+                            ),
+                            testTag = "rider_shift_guide"
+                        )
                     }
 
                     item {
@@ -1392,6 +1501,14 @@ private fun RiderOnboardingPortalView(
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        ScreenGuideBanner(
+            title = "How Bikers & Riders Login Easily (No CEO Vault Needed)",
+            steps = listOf(
+                "Already got a 6-digit Company OTP? Stay on 'Login with OTP' -> enter Phone Number + 6-digit OTP + take Face Selfie -> account activates instantly!",
+                "New Biker? Tap 'New Rider Apply' -> fill Name, Mobile, Family Contact, Bike/Scooter & Live Face Selfie -> CEO/Employee sends your 6-digit OTP -> log in and start earning."
+            ),
+            testTag = "rider_onboarding_guide"
+        )
         if (!isPaused) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
