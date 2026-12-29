@@ -69,7 +69,9 @@ data class AiChatBubble(
     val id: String = UUID.randomUUID().toString(),
     val isUser: Boolean,
     val text: String,
-    val matchedProductIds: List<String> = emptyList()
+    val matchedProductIds: List<String> = emptyList(),
+    val quickActions: List<AiQuickAction> = emptyList(),
+    val sourceLabel: String = ""
 )
 
 sealed interface AiUiState {
@@ -91,21 +93,22 @@ class AiShoppingViewModel : ViewModel() {
             - STRICT PRIVACY BOUNDARY: You have live access to NON-CEO customer-facing data (product catalog, categories, coupons, merchant UPI ID, app guide, AND ONLY this signed-in customer's own profile, orders, payment history, and delivery OTPs). You NEVER have access to and MUST politely refuse any request for: CEO Vault, passwords, 2FA, CEO revenue/profits, employee salaries, staff lists, supplier bills/payments, warehouse private records, or any other customer's data.
 
             WHAT YOU MUST HELP WITH ACCURATELY USING ONLY PROVIDED DATA:
-            1. SHOPPING & CATALOG: Recommend ONLY items present in LIVE TRIVOKART CATALOG below (state exact product name verbatim so the app links it, price ₹, MRP, stock count, sizes, colors).
-            2. PAYMENT HISTORY & UPI UTR CLARITY: If the customer paid via UPI (GPay/PhonePe/Paytm/BHIM) and money was deducted from their bank/phone, reassure them honestly:
+            1. CUSTOMER ACCOUNT & IDENTITY: Answer questions about the signed-in customer's own name, email, phone, address, and personal referral code using SIGNED-IN CUSTOMER SUMMARY. Note: voice typing may sometimes transcribe "What is my name" as "WhatsApp is my name".
+            2. SHOPPING & CATALOG: Recommend ONLY items present in LIVE TRIVOKART CATALOG below (state exact product name verbatim so the app links it, price ₹, MRP, stock count, sizes, colors).
+            3. PAYMENT HISTORY, TOTAL REFUND & UPI UTR CLARITY: Always use the EXACT numbers from PRE-COMPUTED ACCOUNT TOTALS below (never guess arithmetic).
                - Tell them where to check inside Trivokart: Home -> "Payments & Refunds" OR Profile -> "Payment & Refund History" OR My Orders -> "View Payment & Refund History".
                - Explain statuses clearly from their live records:
                  * UPI_VERIFY_PENDING = Payment reference/UTR received; CEO/Finance verifies the bank/UPI credit and updates it to PAID.
                  * PAID = Payment confirmed in Trivokart.
-                 * REFUNDED = Refund UTR credited back to customer UPI.
-               - Show the customer's exact UTR/PaymentRef/Amount/Status from YOUR PAYMENT HISTORY below if present. Never invent a UTR.
-            3. ORDER CANCELLATION & REFUND STEPS:
+                 * REFUNDED / REFUND_COMPLETED = Refund UTR credited back to customer UPI.
+               - Show exact UTR/PaymentRef/Amount/Status from YOUR PAYMENT HISTORY below if present. Never invent a UTR.
+            4. ORDER CANCELLATION & REFUND STEPS:
                - Orders in PLACED or PACKING status can be cancelled inside "My Orders" -> "Cancel Order".
                - If paid via Real UPI, enter your Refund UPI ID (e.g. yourname@okicici) during cancel OR on any cancelled order tap "Claim / Request Refund" -> enter Refund UPI ID -> submit.
-               - You can track live refund status (REFUND_REQUESTED -> REFUND_PROCESSING -> REFUND_COMPLETED with Refund UTR) inside "My Orders" and "Payment & Refund History". COD cancelled orders do not need a refund.
-            4. DELIVERY OTP & TRACKING: Check YOUR ORDERS & DELIVERY OTP below for status, courier, rider name, or 4-digit delivery OTP (share the OTP ONLY if listed for their own order).
-            5. APP NAVIGATION GUIDE: Tell users the exact button/tab names: Home, Categories (left vertical category list), Cart, My Orders, Profile, Payments & Refunds, App Guide, and Delivery Partner Portal.
-            6. TONE: Reply warmly in clear Hinglish or English matching the user's language. Use short, actionable bullet steps. Never fabricate order IDs, UTRs, products, or prices.
+               - Track live refund status (REFUND_REQUESTED -> REFUND_PROCESSING -> REFUND_COMPLETED with Refund UTR) inside "My Orders" and "Payment & Refund History". COD cancelled orders do not need a refund.
+            5. DELIVERY OTP & TRACKING: Check YOUR ORDERS & DELIVERY OTP below for status, courier, rider name, or 4-digit delivery OTP (share the OTP ONLY if listed for their own order).
+            6. APP NAVIGATION GUIDE: Tell users the exact button/tab names: Home, Categories (left vertical category list), Cart, My Orders, Profile, Payments & Refunds, App Guide, and Delivery Partner Portal.
+            7. TONE: Reply warmly in clear Hinglish or English matching the user's language. Use short, actionable bullet steps. Never fabricate order IDs, UTRs, products, or prices.
             """.trimIndent()
         )
     }
@@ -135,7 +138,9 @@ class AiShoppingViewModel : ViewModel() {
         listOf(
             AiChatBubble(
                 isUser = false,
-                text = "Namaste! Main hoon Trivokart Live AI Support & Shopping Concierge. Aap mujhse kisi bhi product, UPI payment history, order cancellation refund, delivery OTP ya app guide ke baare me pooch sakte hain — main hamesha aapki aur Trivokart ki seva me hoon!"
+                text = "Namaste! Main hoon Trivokart Live AI Support & Shopping Concierge. Aap mujhse kisi bhi product, UPI payment history, total refund amount, order cancellation refund, delivery OTP, apni profile ya app guide ke baare me pooch sakte hain — main hamesha aapki aur Trivokart ki seva me hoon!",
+                quickActions = listOf(AiQuickAction.PAYMENT_HISTORY, AiQuickAction.ORDERS, AiQuickAction.CATEGORIES),
+                sourceLabel = "Trivokart 24x7 Support"
             )
         )
     )
@@ -143,6 +148,9 @@ class AiShoppingViewModel : ViewModel() {
 
     private val _uiState = MutableStateFlow<AiUiState>(AiUiState.Idle)
     val uiState: StateFlow<AiUiState> = _uiState.asStateFlow()
+
+    private val _cloudStatusNotice = MutableStateFlow<String?>(null)
+    val cloudStatusNotice: StateFlow<String?> = _cloudStatusNotice.asStateFlow()
 
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) {
@@ -157,6 +165,12 @@ class AiShoppingViewModel : ViewModel() {
                 TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
         }
         return false
+    }
+
+    private fun isAppCheckFailure(e: Exception): Boolean {
+        val message = e.message.orEmpty().lowercase()
+        val localized = e.localizedMessage.orEmpty().lowercase()
+        return "app check" in message || "app check" in localized || "attestation" in message
     }
 
     private suspend fun <T> runWithFallback(
@@ -213,6 +227,7 @@ class AiShoppingViewModel : ViewModel() {
                 }
 
                 if (replyText.isNotBlank()) {
+                    _cloudStatusNotice.value = null
                     chatHistory.add(content("user") { text(query) })
                     chatHistory.add(content("model") { text(replyText) })
                     if (chatHistory.size > 16) {
@@ -220,39 +235,102 @@ class AiShoppingViewModel : ViewModel() {
                         chatHistory.removeAt(0)
                     }
                     val matchedIds = matchProductsInText(replyText, liveProducts)
+                    val quickActions = detectQuickActions(query, replyText)
                     _messages.value = _messages.value + AiChatBubble(
                         isUser = false,
                         text = replyText.trim(),
-                        matchedProductIds = matchedIds
+                        matchedProductIds = matchedIds,
+                        quickActions = quickActions,
+                        sourceLabel = "Trivokart Live AI"
                     )
                     _uiState.value = AiUiState.Idle
                     if (BuildConfig.DEBUG) {
                         Log.d(AI_TAG, "AI support reply (${replyText.length} chars, ${matchedIds.size} matches)")
                     }
                 } else {
-                    _uiState.value = AiUiState.Error("AI returned an empty response. Please try again.")
+                    appendLocalSupportReply(
+                        query = query,
+                        liveProducts = liveProducts,
+                        supportContext = supportContext,
+                        notice = "Cloud AI returned an empty response — answered instantly from your live Trivokart account."
+                    )
                 }
             } catch (e: TimeoutCancellationException) {
-                Log.e(AI_TAG, "AI request timed out after fallback", e)
-                _uiState.value = AiUiState.Error("AI response timed out. Please check your internet and retry.")
+                Log.w(AI_TAG, "AI request timed out; using instant Trivokart support engine", e)
+                appendLocalSupportReply(
+                    query = query,
+                    liveProducts = liveProducts,
+                    supportContext = supportContext,
+                    notice = "Network slow tha — instant answer aapke live Trivokart data se diya gaya hai."
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(AI_TAG, "Firebase AI inference failed", e)
-                _uiState.value = AiUiState.Error(
-                    e.localizedMessage ?: "AI Support request failed. Please try again."
+                Log.e(AI_TAG, "Firebase AI inference failed; switching to instant Trivokart support", e)
+                val notice = if (isAppCheckFailure(e)) {
+                    "Smart Account Support active hai (cloud AI App Check verification pending hai — aapke sawal live account data se turant solve ho rahe hain)."
+                } else {
+                    "Smart Account Support active hai — aapke sawal live Trivokart data se turant solve ho rahe hain."
+                }
+                appendLocalSupportReply(
+                    query = query,
+                    liveProducts = liveProducts,
+                    supportContext = supportContext,
+                    notice = notice
                 )
             }
         }
     }
 
+    private fun appendLocalSupportReply(
+        query: String,
+        liveProducts: List<Product>,
+        supportContext: AiSupportContext,
+        notice: String
+    ) {
+        val local = TrivokartLocalAiSupport.answer(query, liveProducts, supportContext)
+        val mergedProductIds = (local.matchedProductIds + matchProductsInText(local.text, liveProducts))
+            .distinct()
+            .take(5)
+        _cloudStatusNotice.value = notice
+        _messages.value = _messages.value + AiChatBubble(
+            isUser = false,
+            text = local.text,
+            matchedProductIds = mergedProductIds,
+            quickActions = local.quickActions,
+            sourceLabel = "Instant Live Data Support"
+        )
+        _uiState.value = AiUiState.Idle
+    }
+
+    private fun detectQuickActions(query: String, reply: String): List<AiQuickAction> {
+        val combined = "$query $reply".lowercase()
+        val actions = mutableListOf<AiQuickAction>()
+        if (listOf("payment", "utr", "refund", "upi", "paid").any { it in combined }) {
+            actions += AiQuickAction.PAYMENT_HISTORY
+        }
+        if (listOf("order", "otp", "cancel", "track", "delivery", "return").any { it in combined }) {
+            actions += AiQuickAction.ORDERS
+        }
+        if (listOf("guide", "button", "how to", "kahan se", "kaise use").any { it in combined }) {
+            actions += AiQuickAction.APP_GUIDE
+        }
+        if (listOf("categor", "product", "shirt", "saree", "watch", "coupon").any { it in combined }) {
+            actions += AiQuickAction.CATEGORIES
+        }
+        return actions.distinct().take(3)
+    }
+
     fun clearChat() {
         chatHistory.clear()
         _uiState.value = AiUiState.Idle
+        _cloudStatusNotice.value = null
         _messages.value = listOf(
             AiChatBubble(
                 isUser = false,
-                text = "Nayi chat shuru ho gayi hai! Shopping, payment history, cancel refund ya delivery ke baare me kuch bhi poochiye."
+                text = "Nayi chat shuru ho gayi hai! Shopping, payment history, total refund amount, cancel refund, apni profile ya delivery OTP ke baare me kuch bhi poochiye.",
+                quickActions = listOf(AiQuickAction.PAYMENT_HISTORY, AiQuickAction.ORDERS, AiQuickAction.CATEGORIES),
+                sourceLabel = "Trivokart 24x7 Support"
             )
         )
     }
@@ -269,9 +347,13 @@ class AiShoppingViewModel : ViewModel() {
             if (it.hasValidUpi()) "Official Merchant UPI: ${it.upiId} (${it.payeeName})" else "Official Merchant UPI pending setup by store"
         } ?: "Official Merchant UPI: check Checkout screen"
 
+        val summary = computeCustomerFinancialSummary(ctx)
         val customerSummary = ctx.userProfile?.let { p ->
-            "Name: ${p.fullName.ifBlank { "Customer" }} | Phone: ${p.phone.ifBlank { "Not set" }} | Address: ${p.formattedAddress().ifBlank { "Not saved yet" }}"
+            val referral = ClokartPromotions.buildPersonalReferralCode(p.fullName, p.userId)
+            "Name: ${p.fullName.ifBlank { "Customer" }} | Email: ${p.email.ifBlank { "Not linked" }} | Phone: ${p.phone.ifBlank { "Not set" }} | Address: ${p.formattedAddress().ifBlank { "Not saved yet" }} | ReferralCode: $referral"
         } ?: "Customer profile not loaded"
+
+        val totalsSummary = "TotalVerifiedPaid: ₹${summary.totalPaidInr.toInt()} | TotalUpiVerifyPending: ₹${summary.totalPendingVerifyInr.toInt()} | TotalCodPending: ₹${summary.totalCodPendingInr.toInt()} | TotalRefundedCompleted: ₹${summary.totalRefundedCompletedInr.toInt()} | TotalRefundInProgress: ₹${summary.totalRefundInProgressInr.toInt()} | CancelledUpiUnclaimedCount: ${summary.cancelledUpiUnclaimedOrders.size}"
 
         val ordersSummary = if (ctx.customerOrders.isEmpty()) {
             "No orders placed yet."
@@ -312,6 +394,9 @@ class AiShoppingViewModel : ViewModel() {
 
             SIGNED-IN CUSTOMER SUMMARY (PRIVATE TO THIS CUSTOMER ONLY):
             $customerSummary
+
+            PRE-COMPUTED ACCOUNT TOTALS (USE THESE EXACT NUMBERS):
+            $totalsSummary
 
             YOUR ORDERS & DELIVERY OTPs (${ctx.customerOrders.size} total):
             $ordersSummary

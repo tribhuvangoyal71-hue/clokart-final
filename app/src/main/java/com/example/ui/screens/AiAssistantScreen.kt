@@ -74,15 +74,19 @@ import com.example.ui.components.formatInr
 import com.example.ui.theme.IndigoBright
 import com.example.ui.theme.IndigoPrimary
 import com.example.ui.theme.MintSuccess
+import com.example.ui.viewmodel.AiQuickAction
 import com.example.ui.viewmodel.AiChatBubble
 import com.example.ui.viewmodel.AiUiState
 
 private val quickAssistantPrompts = listOf(
+    "Abhi tak kitna amount refund hua hai?",
     "Meri payment history aur refund status dikhao",
-    "Cancel order ka refund UPI par kaise milega?",
+    "Mera naam aur account details kya hain?",
     "Mere active order aur delivery OTP ka status?",
-    "App me kaunsa button kahan hai? Guide karo",
-    "₹1000 ke andar best gift ya daily items"
+    "Cancel order ka refund UPI par kaise milega?",
+    "₹1000 ke andar best products dikhao",
+    "Coupons aur free delivery kaise milegi?",
+    "App me kaunsa button kahan hai? Guide karo"
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -96,9 +100,11 @@ fun AiAssistantScreen(
     onClearChat: () -> Unit,
     onProductClick: (Product) -> Unit,
     onStatusMessage: (String) -> Unit,
+    cloudStatusNotice: String? = null,
     onOpenPaymentHistory: (() -> Unit)? = null,
     onOpenOrders: (() -> Unit)? = null,
     onOpenAppGuide: (() -> Unit)? = null,
+    onOpenCategories: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var inputText by remember { mutableStateOf("") }
@@ -371,6 +377,34 @@ fun AiAssistantScreen(
                 }
             }
 
+            if (!cloudStatusNotice.isNullOrBlank()) {
+                item(key = "ai_cloud_notice") {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                        modifier = Modifier.fillMaxWidth().testTag("ai_cloud_notice")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = cloudStatusNotice,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                }
+            }
+
             items(messages, key = { it.id }) { bubble ->
                 val matchedProducts = remember(bubble.matchedProductIds, liveProducts) {
                     bubble.matchedProductIds.mapNotNull { id -> liveProducts.firstOrNull { it.id == id } }
@@ -378,7 +412,15 @@ fun AiAssistantScreen(
                 AiBubbleItem(
                     bubble = bubble,
                     matchedProducts = matchedProducts,
-                    onProductClick = onProductClick
+                    onProductClick = onProductClick,
+                    onQuickAction = { action ->
+                        when (action) {
+                            AiQuickAction.PAYMENT_HISTORY -> onOpenPaymentHistory?.invoke()
+                            AiQuickAction.ORDERS -> onOpenOrders?.invoke()
+                            AiQuickAction.APP_GUIDE -> onOpenAppGuide?.invoke()
+                            AiQuickAction.CATEGORIES -> onOpenCategories?.invoke()
+                        }
+                    }
                 )
             }
 
@@ -442,7 +484,8 @@ fun AiAssistantScreen(
 private fun AiBubbleItem(
     bubble: AiChatBubble,
     matchedProducts: List<Product>,
-    onProductClick: (Product) -> Unit
+    onProductClick: (Product) -> Unit,
+    onQuickAction: ((AiQuickAction) -> Unit)? = null
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -458,14 +501,57 @@ private fun AiBubbleItem(
             ),
             color = if (bubble.isUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
             tonalElevation = if (bubble.isUser) 0.dp else 2.dp,
-            modifier = Modifier.widthIn(max = 320.dp)
+            modifier = Modifier.widthIn(max = 330.dp)
         ) {
-            Text(
-                text = bubble.text,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (bubble.isUser) Color.White else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-            )
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                if (!bubble.isUser && bubble.sourceLabel.isNotBlank()) {
+                    Text(
+                        text = bubble.sourceLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                }
+                Text(
+                    text = bubble.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (bubble.isUser) Color.White else MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+
+        if (!bubble.isUser && bubble.quickActions.isNotEmpty() && onQuickAction != null) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(end = 8.dp)
+            ) {
+                items(bubble.quickActions, key = { "${bubble.id}_act_${it.name}" }) { action ->
+                    val label = when (action) {
+                        AiQuickAction.PAYMENT_HISTORY -> "Payment History"
+                        AiQuickAction.ORDERS -> "My Orders"
+                        AiQuickAction.APP_GUIDE -> "App Guide"
+                        AiQuickAction.CATEGORIES -> "Categories"
+                    }
+                    AssistChip(
+                        onClick = { onQuickAction(action) },
+                        label = { Text(label, maxLines = 1) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = when (action) {
+                                    AiQuickAction.PAYMENT_HISTORY -> Icons.Rounded.Payments
+                                    AiQuickAction.ORDERS -> Icons.Rounded.LocalShipping
+                                    AiQuickAction.APP_GUIDE -> Icons.Rounded.HelpOutline
+                                    AiQuickAction.CATEGORIES -> Icons.Rounded.AutoAwesome
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        modifier = Modifier.testTag("ai_bubble_action_${action.name.lowercase()}")
+                    )
+                }
+            }
         }
 
         if (matchedProducts.isNotEmpty()) {

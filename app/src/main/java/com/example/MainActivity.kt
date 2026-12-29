@@ -247,6 +247,7 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
     val merchantUpiSettings by viewModel.merchantUpiSettings.collectAsStateWithLifecycle()
     val aiMessages by aiViewModel.messages.collectAsStateWithLifecycle()
     val aiUiState by aiViewModel.uiState.collectAsStateWithLifecycle()
+    val aiCloudNotice by aiViewModel.cloudStatusNotice.collectAsStateWithLifecycle()
 
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val selectedCategoryId by viewModel.selectedCategoryId.collectAsStateWithLifecycle()
@@ -809,9 +810,11 @@ private fun ClokartAuthenticatedShell(user: FirebaseUser) {
                                 navController.navigate(ClokartRoutes.productDetail(product.id))
                             },
                             onStatusMessage = viewModel::showStatusMessage,
+                            cloudStatusNotice = aiCloudNotice,
                             onOpenPaymentHistory = { navController.navigate(ClokartRoutes.PAYMENT_HISTORY) },
                             onOpenOrders = { navController.navigate(ClokartRoutes.ORDERS) },
-                            onOpenAppGuide = { navController.navigate(ClokartRoutes.APP_GUIDE) }
+                            onOpenAppGuide = { navController.navigate(ClokartRoutes.APP_GUIDE) },
+                            onOpenCategories = { navController.navigate(ClokartRoutes.CATEGORIES) }
                         )
                     }
 
